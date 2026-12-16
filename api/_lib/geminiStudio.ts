@@ -51,11 +51,14 @@ export const ALLOWED_SFX = new Set([
 
 let liteTtsCooldownUntil = 0;
 let previewTtsCooldownUntil = 0;
-const ttsMemoryCache = new Map<string, { wavBase64: string; voice: string; modelUsed: string }>();
+const ttsMemoryCache = new Map<
+  string,
+  { wavBase64: string; mimeType: string; voice: string; modelUsed: string }
+>();
 
 function cacheTtsResult(
   key: string,
-  val: { wavBase64: string; voice: string; modelUsed: string }
+  val: { wavBase64: string; mimeType: string; voice: string; modelUsed: string }
 ) {
   if (ttsMemoryCache.size >= 120) {
     const oldestKey = ttsMemoryCache.keys().next().value;
@@ -285,6 +288,16 @@ export function buildTtsStyleDirection(
   return `${langRule} ${langLabel} performance as a ${persona}${nameHint} in a ${mood}, crisp studio clarity, completing every word fully.`;
 }
 
+export function getNativePhoneticDirective(language: string): string {
+  if (language === 'bn') {
+    return 'Read the following Bengali text aloud in fluent, natural West Bengal Indian Bengali pronunciation with emotional expression. Do not add any intro or extra words:';
+  }
+  if (language === 'hi') {
+    return 'Read the following Hindi text aloud in fluent, natural Indian Hindi pronunciation with emotional expression. Do not add any intro or extra words:';
+  }
+  return 'Read the following Indian English text aloud in fluent, natural pronunciation with emotional expression. Do not add any intro or extra words:';
+}
+
 export function buildTtsPrompt(
   text: string,
   role: string,
@@ -294,7 +307,8 @@ export function buildTtsPrompt(
   speakerName?: string
 ): string {
   const style = buildTtsStyleDirection(role, emotion, language, mode, speakerName);
-  return `${style}\nSpeak ONLY the exact text below from the first word to the very last syllable without cutting off or reading instructions aloud.\n\nText: ${text}`;
+  const directive = getNativePhoneticDirective(language);
+  return `${style}\n${directive}\n\n${text}`;
 }
 
 export function stripSfxTagsServer(rawText: string): string {
@@ -654,6 +668,10 @@ async function synthesizeViaGeminiLive(
     rejectTurn = rej;
   });
 
+  const langDirective = getNativePhoneticDirective(
+    langName.includes('Bengali') ? 'bn' : langName.includes('Hindi') ? 'hi' : 'en'
+  );
+
   const session = await audioAi.live.connect({
     model: 'gemini-4-live',
     config: {
@@ -661,7 +679,7 @@ async function synthesizeViaGeminiLive(
       speechConfig: {
         voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
       },
-      systemInstruction: `You are a voice actor. ${styleDirection} Speak ONLY the exact ${langName} text provided by the user verbatim from start to finish without cutting off the ending, and do not add greetings or extra commentary.`,
+      systemInstruction: `You are a native ${langName} voice actor. ${styleDirection} ${langDirective} Speak verbatim from the first word to the last syllable without cutting off, and never use a foreign or English accent for Bengali or Hindi words.`,
     },
     callbacks: {
       onmessage: (msg) => {
@@ -723,12 +741,61 @@ async function synthesizeViaGeminiLive(
   return ensureWavBase64(pcm.toString('base64'), 'audio/L16;rate=24000');
 }
 
+function splitIntoTtsChunks(text: string, maxLen = 175): string[] {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  const chunks: string[] = [];
+  let current = '';
+  for (const w of words) {
+    if ((current + ' ' + w).trim().length > maxLen) {
+      if (current) chunks.push(current);
+      current = w.length > maxLen ? w.slice(0, maxLen) : w;
+    } else {
+      current = current ? `${current} ${w}` : w;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+async function synthesizeViaNativeStreamProxy(text: string, language: string): Promise<string> {
+  const tl = language === 'bn' ? 'bn' : language === 'hi' ? 'hi' : 'en-IN';
+  const chunks = splitIntoTtsChunks(text, 175);
+  const mp3Buffers: Buffer[] = [];
+
+  for (let i = 0; i < chunks.length; i++) {
+    const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(chunks[i])}`;
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`Native TTS stream returned ${res.status}`);
+    }
+    let buf = Buffer.from(await res.arrayBuffer());
+    // Strip ID3v2 header on subsequent chunks if present before concatenating MP3 frames
+    if (i > 0 && buf.length > 10 && buf.toString('ascii', 0, 3) === 'ID3') {
+      const size =
+        ((buf[6] & 0x7f) << 21) |
+        ((buf[7] & 0x7f) << 14) |
+        ((buf[8] & 0x7f) << 7) |
+        (buf[9] & 0x7f);
+      buf = buf.subarray(10 + size);
+    }
+    if (buf.length > 0) {
+      mp3Buffers.push(buf);
+    }
+  }
+
+  const combined = Buffer.concat(mp3Buffers);
+  if (combined.length < 64) {
+    throw new Error('Native TTS stream returned empty audio.');
+  }
+  return combined.toString('base64');
+}
+
 export async function handleTtsRequest(body: any): Promise<{ status: number; json: any }> {
   try {
-    const clients = getAiClients();
-    if (!clients) {
-      return { status: 500, json: { error: 'GEMINI_API_KEY is not configured on the server.' } };
-    }
     const { text, role, emotion, language, mode, speakerName } = body ?? {};
     if (typeof text !== 'string' || !text.trim()) {
       return { status: 400, json: { error: 'Missing text for speech synthesis.' } };
@@ -755,13 +822,14 @@ export async function handleTtsRequest(body: any): Promise<{ status: number; jso
         status: 200,
         json: {
           wavBase64: cached.wavBase64,
-          mimeType: 'audio/wav',
+          mimeType: cached.mimeType,
           voice: cached.voice,
           modelUsed: cached.modelUsed,
         },
       };
     }
 
+    const clients = getAiClients();
     const styleDirection = buildTtsStyleDirection(safeRole, safeEmotion, safeLang, safeMode, speakerName);
     const ttsPrompt = buildTtsPrompt(trimmedText, safeRole, safeEmotion, safeLang, safeMode, speakerName);
 
@@ -769,7 +837,7 @@ export async function handleTtsRequest(body: any): Promise<{ status: number; jso
     let modelUsed = 'gemini-3.8-flash-lite-tts';
     let lastError: unknown = null;
 
-    if (Date.now() >= liteTtsCooldownUntil) {
+    if (clients && Date.now() >= liteTtsCooldownUntil) {
       try {
         const interaction = await Promise.race([
           clients.audioAi.interactions.create({
@@ -808,7 +876,7 @@ export async function handleTtsRequest(body: any): Promise<{ status: number; jso
       }
     }
 
-    if (!wavBase64 && Date.now() >= previewTtsCooldownUntil) {
+    if (clients && !wavBase64 && Date.now() >= previewTtsCooldownUntil) {
       try {
         const response = await Promise.race([
           clients.ai.models.generateContent({
@@ -840,7 +908,7 @@ export async function handleTtsRequest(body: any): Promise<{ status: number; jso
       }
     }
 
-    if (!wavBase64) {
+    if (clients && !wavBase64) {
       try {
         wavBase64 = await withFastRetry(
           () =>
@@ -859,17 +927,30 @@ export async function handleTtsRequest(body: any): Promise<{ status: number; jso
       }
     }
 
+    let responseMimeType = 'audio/wav';
+
+    // Native bn-IN / hi-IN / en-IN fallback audio stream if Gemini TTS is unavailable
     if (!wavBase64) {
-      throw lastError || new Error('Gemini speech synthesis returned empty audio.');
+      try {
+        wavBase64 = await synthesizeViaNativeStreamProxy(trimmedText, safeLang);
+        modelUsed = `native-${safeLang}-tts`;
+        responseMimeType = 'audio/mpeg';
+      } catch (proxyErr) {
+        lastError = proxyErr;
+      }
     }
 
-    cacheTtsResult(cacheKey, { wavBase64, voice, modelUsed });
+    if (!wavBase64) {
+      throw lastError || new Error('Speech synthesis returned empty audio.');
+    }
+
+    cacheTtsResult(cacheKey, { wavBase64, mimeType: responseMimeType, voice, modelUsed });
 
     return {
       status: 200,
       json: {
         wavBase64,
-        mimeType: 'audio/wav',
+        mimeType: responseMimeType,
         voice,
         modelUsed,
       },

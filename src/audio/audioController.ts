@@ -10,6 +10,7 @@ import type {
 } from '../types/studio';
 import { BackgroundAudioEngine } from './backgroundAudioEngine';
 import { getCachedSfxBuffer, getSharedBeepBuffer } from './preRenderer';
+import { processSpeechWavToStudioBuffer } from './voiceProcessor';
 
 export type PlaybackStatus = 'idle' | 'playing' | 'paused';
 
@@ -236,61 +237,109 @@ export class StudioAudioController {
     });
   }
 
-  private getBrowserSpeechVoice(langCode: string, role: CharacterRole): SpeechSynthesisVoice | null {
+  private async getStrictNativeBrowserVoice(
+    language: OutputLanguage,
+    role: CharacterRole
+  ): Promise<SpeechSynthesisVoice | null> {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
-    const voices = window.speechSynthesis.getVoices();
-    if (!voices.length) return null;
-    const matching = voices.filter((v) =>
-      v.lang.toLowerCase().startsWith(langCode.split('-')[0].toLowerCase())
-    );
-    const pool = matching.length > 0 ? matching : voices;
+
+    let voices = window.speechSynthesis.getVoices();
+    if (!voices.length) {
+      voices = await new Promise<SpeechSynthesisVoice[]>((resolve) => {
+        const timer = setTimeout(() => resolve(window.speechSynthesis.getVoices()), 350);
+        const onVoicesChanged = () => {
+          clearTimeout(timer);
+          window.speechSynthesis.removeEventListener('voiceschanged', onVoicesChanged);
+          resolve(window.speechSynthesis.getVoices());
+        };
+        window.speechSynthesis.addEventListener('voiceschanged', onVoicesChanged);
+      });
+    }
+
+    const prefix = language === 'bn' ? 'bn' : language === 'hi' ? 'hi' : 'en';
+    const strictMatches = voices.filter((v) => v.lang.toLowerCase().startsWith(prefix));
+
+    // NEVER fall back to English voices for Bengali or Hindi text
+    if (strictMatches.length === 0) {
+      return null;
+    }
+
+    const preferredLocale = language === 'bn' ? 'bn-in' : language === 'hi' ? 'hi-in' : 'en-in';
+    const localePool = strictMatches.filter((v) => v.lang.toLowerCase() === preferredLocale);
+    const pool = localePool.length > 0 ? localePool : strictMatches;
+
     const femaleHint = role === 'young_female' || role === 'elderly_female' || role === 'kid';
     const preferred = pool.find((v) =>
       femaleHint
-        ? /female|woman|lekha|kalpana|heera|tanishaa|aditi|raveena|priya/i.test(v.name)
-        : /male|man|rishi|prabhat|bashkar|hemant|madhur/i.test(v.name)
+        ? /female|woman|tanishaa|kalpana|swara|lekha|heera|aditi|raveena|priya/i.test(v.name)
+        : /male|man|bashkar|madhur|rishi|prabhat|hemant/i.test(v.name)
     );
-    return preferred || pool[0] || null;
+    return preferred || pool[0];
   }
 
-  private playBrowserSpeechSegment(
+  private async playBrowserSpeechSegment(
     text: string,
     language: OutputLanguage,
     role: CharacterRole,
     fallbackDurationMs: number,
     myRunId: number
   ): Promise<void> {
+    if (myRunId !== this.runId) return;
+
+    const nativeVoice = await this.getStrictNativeBrowserVoice(language, role);
+    if (myRunId !== this.runId) return;
+
+    // If OS/browser lacks a native bn or hi voice, fetch real native audio via /api/tts instead of English-accented speechSynthesis
+    if (!nativeVoice && (language === 'bn' || language === 'hi')) {
+      try {
+        const res = await fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, role, emotion: 'calm', language, mode: 'drama' }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.wavBase64 && this.ctx) {
+          const studioBuf = await processSpeechWavToStudioBuffer(this.ctx, data.wavBase64, role);
+          if (myRunId !== this.runId) return;
+          await this.playBufferSequential(studioBuf, this.voiceGain!, this.speed, myRunId);
+          return;
+        }
+      } catch {
+        // Fall through silently to timed pause if offline
+      }
+      await this.waitWithPauseSupport(fallbackDurationMs, myRunId);
+      return;
+    }
+
+    if (typeof window === 'undefined' || !('speechSynthesis' in window) || !nativeVoice) {
+      await this.waitWithPauseSupport(fallbackDurationMs, myRunId);
+      return;
+    }
+
     return new Promise((resolve) => {
       if (myRunId !== this.runId) {
         resolve();
         return;
       }
 
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        void this.waitWithPauseSupport(fallbackDurationMs, myRunId).then(resolve);
-        return;
-      }
-
-      const langCode = language === 'bn' ? 'bn-IN' : language === 'hi' ? 'hi-IN' : 'en-IN';
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = langCode;
+      utterance.voice = nativeVoice;
+      utterance.lang =
+        nativeVoice.lang || (language === 'bn' ? 'bn-IN' : language === 'hi' ? 'hi-IN' : 'en-IN');
 
-      const voice = this.getBrowserSpeechVoice(langCode, role);
-      if (voice) utterance.voice = voice;
-
-      // Distinct age & gender pitch/rate tuning per character role
+      // Clean, natural pitch (0.82 to 1.22) and rate (0.88 to 1.06) so Bengali/Hindi words stay 100% clear
       const roleTuning: Record<CharacterRole, { pitch: number; rate: number }> = {
-        kid: { pitch: 1.45, rate: 1.08 },
-        young_female: { pitch: 1.22, rate: 1.0 },
-        young_male: { pitch: 0.96, rate: 1.02 },
-        elderly: { pitch: 0.72, rate: 0.86 },
-        elderly_female: { pitch: 0.86, rate: 0.88 },
-        villain: { pitch: 0.68, rate: 0.94 },
+        kid: { pitch: 1.22, rate: 1.06 },
+        young_female: { pitch: 1.15, rate: 1.01 },
+        young_male: { pitch: 0.96, rate: 1.03 },
+        elderly: { pitch: 0.82, rate: 0.88 },
+        elderly_female: { pitch: 0.90, rate: 0.90 },
+        villain: { pitch: 0.82, rate: 0.94 },
         narrator: { pitch: 1.0, rate: 1.0 },
       };
       const tune = roleTuning[role] || roleTuning.narrator;
       utterance.pitch = tune.pitch;
-      utterance.rate = Math.max(0.65, Math.min(1.85, tune.rate * this.speed));
+      utterance.rate = Math.max(0.88, Math.min(1.06, tune.rate * this.speed));
 
       let done = false;
       const finish = () => {
