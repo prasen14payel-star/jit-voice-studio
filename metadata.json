@@ -1,0 +1,6 @@
+{
+  "name": "JIT Radio Drama & AI Voice Studio",
+  "description": "Convert PDFs, photos, and text into multi-character radio dramas or host narrations with emotions, sound effects, profanity censoring, and MP3 export.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

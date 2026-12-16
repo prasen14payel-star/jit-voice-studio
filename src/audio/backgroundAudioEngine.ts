@@ -1,0 +1,184 @@
+import type { AmbienceSelection, StoryAmbienceType } from '../types/studio';
+import { getCachedAmbienceBuffer } from './preRenderer';
+
+export const AMBIENCE_SPEAKING_GAIN = 0.16;
+export const AMBIENCE_PAUSE_GAIN = 0.28;
+export const ONE_SHOT_SFX_GAIN = 0.35;
+
+/**
+ * Persistent Dual-Layer Audio Manager:
+ * - Layer A: Continuous Story Ambience Bed looping seamlessly across ALL lines with smooth voice ducking (0.16 speaking / 0.28 pauses).
+ * - Layer B: One-Shot Action Foley SFX played at exact dialogue cues (gain: 0.35).
+ */
+export class BackgroundAudioEngine {
+  private ctx: AudioContext;
+  private sfxMasterGain: GainNode;
+  private ambienceSource: AudioBufferSourceNode | null = null;
+  private ambienceGain: GainNode | null = null;
+  private isSpeaking = false;
+  private activeAmbience: AmbienceSelection = 'off';
+  private storyDefaultAmbience: StoryAmbienceType = 'dramatic_bg';
+  private activeOneShots = new Set<AudioBufferSourceNode>();
+  private loopEpoch = 0;
+
+  constructor(ctx: AudioContext, sfxMasterGain: GainNode) {
+    this.ctx = ctx;
+    this.sfxMasterGain = sfxMasterGain;
+  }
+
+  public resolveAmbienceType(
+    selection: AmbienceSelection,
+    storyDefault: StoryAmbienceType
+  ): StoryAmbienceType | null {
+    if (selection === 'off') return null;
+    if (selection === 'auto') return storyDefault || 'dramatic_bg';
+    return selection;
+  }
+
+  public async startAmbience(
+    selection: AmbienceSelection,
+    storyDefault: StoryAmbienceType,
+    currentlySpeaking = false
+  ) {
+    this.activeAmbience = selection;
+    this.storyDefaultAmbience = storyDefault;
+    this.isSpeaking = currentlySpeaking;
+
+    const targetType = this.resolveAmbienceType(selection, storyDefault);
+    if (!targetType) {
+      this.stopAmbience();
+      return;
+    }
+
+    const myEpoch = ++this.loopEpoch;
+    const buffer = await getCachedAmbienceBuffer(targetType);
+    if (myEpoch !== this.loopEpoch) return;
+
+    this.fadeOutCurrentAmbience(0.22);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+
+    const gainNode = this.ctx.createGain();
+    const targetGain = this.isSpeaking ? AMBIENCE_SPEAKING_GAIN : AMBIENCE_PAUSE_GAIN;
+    gainNode.gain.setValueAtTime(0.001, this.ctx.currentTime);
+    gainNode.gain.linearRampToValueAtTime(targetGain, this.ctx.currentTime + 0.4);
+
+    src.connect(gainNode);
+    gainNode.connect(this.sfxMasterGain);
+    src.start();
+
+    this.ambienceSource = src;
+    this.ambienceGain = gainNode;
+  }
+
+  public setSpeakingState(speaking: boolean) {
+    this.isSpeaking = speaking;
+    if (!this.ambienceGain) return;
+    const targetGain = speaking ? AMBIENCE_SPEAKING_GAIN : AMBIENCE_PAUSE_GAIN;
+    try {
+      this.ambienceGain.gain.cancelScheduledValues(this.ctx.currentTime);
+      this.ambienceGain.gain.setValueAtTime(this.ambienceGain.gain.value, this.ctx.currentTime);
+      this.ambienceGain.gain.linearRampToValueAtTime(targetGain, this.ctx.currentTime + 0.3);
+    } catch {
+      // ignore if stopped
+    }
+  }
+
+  public async switchAmbienceLive(
+    selection: AmbienceSelection,
+    storyDefault: StoryAmbienceType,
+    isActivelyPlaying: boolean
+  ) {
+    this.activeAmbience = selection;
+    this.storyDefaultAmbience = storyDefault;
+    if (!isActivelyPlaying) return;
+    await this.startAmbience(selection, storyDefault, this.isSpeaking);
+  }
+
+  private fadeOutCurrentAmbience(fadeSec = 0.3) {
+    if (this.ambienceSource && this.ambienceGain) {
+      const oldSrc = this.ambienceSource;
+      const oldGain = this.ambienceGain;
+      this.ambienceSource = null;
+      this.ambienceGain = null;
+      try {
+        const stopAt = this.ctx.currentTime + fadeSec;
+        oldGain.gain.cancelScheduledValues(this.ctx.currentTime);
+        oldGain.gain.setValueAtTime(oldGain.gain.value, this.ctx.currentTime);
+        oldGain.gain.linearRampToValueAtTime(0.0001, stopAt);
+        oldSrc.stop(stopAt + 0.02);
+        setTimeout(() => {
+          try {
+            oldSrc.disconnect();
+            oldGain.disconnect();
+          } catch {
+            // ignore
+          }
+        }, fadeSec * 1000 + 60);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public stopAmbience() {
+    this.loopEpoch++;
+    this.fadeOutCurrentAmbience(0.25);
+  }
+
+  public playOneShotSequential(buffer: AudioBuffer): Promise<void> {
+    return new Promise((resolve) => {
+      const src = this.ctx.createBufferSource();
+      src.buffer = buffer;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(ONE_SHOT_SFX_GAIN, this.ctx.currentTime);
+
+      src.connect(gain);
+      gain.connect(this.sfxMasterGain);
+      this.activeOneShots.add(src);
+
+      src.onended = () => {
+        this.activeOneShots.delete(src);
+        resolve();
+      };
+      src.start();
+    });
+  }
+
+  public playOneShotOverlay(buffer: AudioBuffer) {
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(ONE_SHOT_SFX_GAIN, this.ctx.currentTime);
+
+    src.connect(gain);
+    gain.connect(this.sfxMasterGain);
+    this.activeOneShots.add(src);
+    src.onended = () => {
+      this.activeOneShots.delete(src);
+    };
+    src.start();
+  }
+
+  public stopAllOneShots() {
+    this.activeOneShots.forEach((src) => {
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch {
+        // ignore
+      }
+    });
+    this.activeOneShots.clear();
+  }
+
+  public stopAll() {
+    this.stopAmbience();
+    this.stopAllOneShots();
+  }
+}

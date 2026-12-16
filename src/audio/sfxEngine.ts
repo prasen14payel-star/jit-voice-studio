@@ -1,0 +1,441 @@
+import type { SfxType, StoryAmbienceType } from '../types/studio';
+
+export const STUDIO_SAMPLE_RATE = 44100;
+
+export function getSfxGainProfile(sfx: SfxType): { baseGain: number; duckedGain: number } {
+  switch (sfx) {
+    // Layer B: One-Shot Action SFX (gain: 0.35)
+    case 'door':
+    case 'thunder':
+    case 'footsteps':
+    case 'laugh_sfx':
+    case 'cry_sfx':
+    case 'water_splash':
+      return { baseGain: 0.35, duckedGain: 0.25 };
+    // Ambience / legacy weather cues
+    case 'rain':
+    case 'water':
+      return { baseGain: 0.28, duckedGain: 0.16 };
+    case 'storm':
+      return { baseGain: 0.34, duckedGain: 0.16 };
+    case 'night':
+    case 'dramatic_bg':
+      return { baseGain: 0.24, duckedGain: 0.16 };
+    case 'none':
+    default:
+      return { baseGain: 0, duckedGain: 0 };
+  }
+}
+
+function createRng(seed = 2026) {
+  let s = seed >>> 0;
+  return () => {
+    s = (1664525 * s + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+function createPinkBrownNoiseBuffer(
+  ctx: BaseAudioContext,
+  durationSec: number,
+  brownWeight: number,
+  seed: number,
+  seamlessLoop = false
+): AudioBuffer {
+  const length = Math.max(1, Math.floor(durationSec * ctx.sampleRate));
+  const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
+  const rand = createRng(seed);
+
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buffer.getChannelData(ch);
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, brown = 0;
+    for (let i = 0; i < length; i++) {
+      const white = rand() * 2 - 1;
+      b0 = 0.99886 * b0 + white * 0.0555179;
+      b1 = 0.99332 * b1 + white * 0.0750759;
+      b2 = 0.96900 * b2 + white * 0.1538520;
+      b3 = 0.86650 * b3 + white * 0.3104856;
+      const pink = (b0 + b1 + b2 + b3 + white * 0.5362) * 0.08;
+      brown = (brown + white * 0.02) / 1.02;
+      data[i] = Math.max(-0.95, Math.min(0.95, pink * (1 - brownWeight) + brown * 2.2 * brownWeight));
+    }
+
+    // Crossfade last 250ms with first 250ms for click-free seamless looping
+    if (seamlessLoop && length > ctx.sampleRate * 0.6) {
+      const fadeLen = Math.floor(ctx.sampleRate * 0.25);
+      for (let i = 0; i < fadeLen; i++) {
+        const t = i / fadeLen;
+        const tailIdx = length - fadeLen + i;
+        const blended = data[tailIdx] * (1 - t) + data[i] * t;
+        data[i] = blended;
+      }
+    }
+  }
+  return buffer;
+}
+
+/**
+ * Generates a band-limited 1000Hz sine-wave censor BEEP (450ms total, 150ms fade-in/fade-out, zero click).
+ */
+export async function renderCensorBeepBuffer(): Promise<AudioBuffer> {
+  const duration = 0.45;
+  const length = Math.floor(duration * STUDIO_SAMPLE_RATE);
+  const ctx = new OfflineAudioContext(2, length, STUDIO_SAMPLE_RATE);
+
+  const osc = ctx.createOscillator();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(1000, 0);
+
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.setValueAtTime(3500, 0);
+
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, 0);
+  gain.gain.linearRampToValueAtTime(0.42, 0.15);
+  gain.gain.setValueAtTime(0.42, 0.30);
+  gain.gain.linearRampToValueAtTime(0.0001, duration);
+
+  osc.connect(lp);
+  lp.connect(gain);
+  gain.connect(ctx.destination);
+
+  osc.start(0);
+  osc.stop(duration);
+  return ctx.startRendering();
+}
+
+/**
+ * Renders Layer A: Seamless looping Continuous Story Ambience Bed (6 seconds, 44.1kHz Stereo).
+ */
+export async function renderContinuousAmbienceBuffer(
+  ambience: StoryAmbienceType
+): Promise<AudioBuffer> {
+  const dur = 6.0;
+  const length = Math.floor(dur * STUDIO_SAMPLE_RATE);
+  const ctx = new OfflineAudioContext(2, length, STUDIO_SAMPLE_RATE);
+
+  const masterLowpass = ctx.createBiquadFilter();
+  masterLowpass.type = 'lowpass';
+  masterLowpass.frequency.setValueAtTime(4000, 0);
+  masterLowpass.Q.setValueAtTime(0.7, 0);
+  masterLowpass.connect(ctx.destination);
+
+  if (ambience === 'rain' || ambience === 'storm') {
+    const noiseBuf = createPinkBrownNoiseBuffer(ctx, dur, 0.48, ambience === 'storm' ? 911 : 404, true);
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuf;
+
+    const bodyBp = ctx.createBiquadFilter();
+    bodyBp.type = 'bandpass';
+    bodyBp.frequency.setValueAtTime(880, 0);
+    bodyBp.Q.setValueAtTime(0.55, 0);
+
+    const rainLp = ctx.createBiquadFilter();
+    rainLp.type = 'lowpass';
+    rainLp.frequency.setValueAtTime(2700, 0);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.9, 0);
+    src.connect(bodyBp);
+    bodyBp.connect(rainLp);
+    rainLp.connect(g);
+    g.connect(masterLowpass);
+    src.start(0);
+
+    if (ambience === 'storm') {
+      const thunderBed = createPinkBrownNoiseBuffer(ctx, dur, 0.92, 777, true);
+      const tSrc = ctx.createBufferSource();
+      tSrc.buffer = thunderBed;
+      const tLp = ctx.createBiquadFilter();
+      tLp.type = 'lowpass';
+      tLp.frequency.setValueAtTime(125, 0);
+      const tGain = ctx.createGain();
+      tGain.gain.setValueAtTime(0.65, 0);
+      tGain.gain.linearRampToValueAtTime(1.15, 1.5);
+      tGain.gain.linearRampToValueAtTime(0.5, 3.4);
+      tGain.gain.linearRampToValueAtTime(0.95, 4.8);
+      tGain.gain.linearRampToValueAtTime(0.65, dur);
+      tSrc.connect(tLp);
+      tLp.connect(tGain);
+      tGain.connect(masterLowpass);
+      tSrc.start(0);
+    }
+  } else if (ambience === 'water') {
+    const noiseBuf = createPinkBrownNoiseBuffer(ctx, dur, 0.55, 512, true);
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuf;
+    const rippleBp = ctx.createBiquadFilter();
+    rippleBp.type = 'bandpass';
+    rippleBp.frequency.setValueAtTime(480, 0);
+    rippleBp.Q.setValueAtTime(1.1, 0);
+    const lfo = ctx.createOscillator();
+    lfo.frequency.setValueAtTime(0.5, 0); // 3 cycles in 6s for seamless loop
+    const lfoDepth = ctx.createGain();
+    lfoDepth.gain.setValueAtTime(180, 0);
+    lfo.connect(lfoDepth);
+    lfoDepth.connect(rippleBp.frequency);
+    src.connect(rippleBp);
+    rippleBp.connect(masterLowpass);
+    lfo.start(0);
+    src.start(0);
+  } else if (ambience === 'wind') {
+    const noiseBuf = createPinkBrownNoiseBuffer(ctx, dur, 0.78, 333, true);
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuf;
+    const windBp = ctx.createBiquadFilter();
+    windBp.type = 'bandpass';
+    windBp.frequency.setValueAtTime(340, 0);
+    windBp.Q.setValueAtTime(1.6, 0);
+    const lfo = ctx.createOscillator();
+    lfo.frequency.setValueAtTime(0.3333, 0); // 2 cycles in 6s
+    const depth = ctx.createGain();
+    depth.gain.setValueAtTime(140, 0);
+    lfo.connect(depth);
+    depth.connect(windBp.frequency);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(1.1, 0);
+    src.connect(windBp);
+    windBp.connect(g);
+    g.connect(masterLowpass);
+    lfo.start(0);
+    src.start(0);
+  } else if (ambience === 'night') {
+    const breezeBuf = createPinkBrownNoiseBuffer(ctx, dur, 0.85, 606, true);
+    const bSrc = ctx.createBufferSource();
+    bSrc.buffer = breezeBuf;
+    const bLp = ctx.createBiquadFilter();
+    bLp.type = 'lowpass';
+    bLp.frequency.setValueAtTime(340, 0);
+    const bGain = ctx.createGain();
+    bGain.gain.setValueAtTime(0.85, 0);
+    bSrc.connect(bLp);
+    bLp.connect(bGain);
+    bGain.connect(masterLowpass);
+    bSrc.start(0);
+
+    const cricketOsc = ctx.createOscillator();
+    cricketOsc.type = 'sine';
+    cricketOsc.frequency.setValueAtTime(3500, 0);
+    const cGain = ctx.createGain();
+    cGain.gain.setValueAtTime(0, 0);
+    for (let t = 0.2; t < dur - 0.35; t += 1.2) {
+      cGain.gain.setValueAtTime(0.001, t);
+      cGain.gain.linearRampToValueAtTime(0.065, t + 0.05);
+      cGain.gain.linearRampToValueAtTime(0.001, t + 0.12);
+      cGain.gain.linearRampToValueAtTime(0.06, t + 0.17);
+      cGain.gain.linearRampToValueAtTime(0.001, t + 0.25);
+    }
+    cricketOsc.connect(cGain);
+    cGain.connect(masterLowpass);
+    cricketOsc.start(0);
+  } else {
+    // 'dramatic_bg': Warm cinematic studio underscore (110Hz, 164.8Hz, 220Hz soft drone + gentle breath bed)
+    const padLp = ctx.createBiquadFilter();
+    padLp.type = 'lowpass';
+    padLp.frequency.setValueAtTime(520, 0);
+    padLp.connect(masterLowpass);
+
+    [110, 164.81, 220].forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      osc.type = idx === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(f, 0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(idx === 0 ? 0.48 : 0.22, 0);
+      osc.connect(g);
+      g.connect(padLp);
+      osc.start(0);
+    });
+  }
+
+  return ctx.startRendering();
+}
+
+/**
+ * Renders Layer B: Band-Limited One-Shot Action Foley SFX (44.1kHz Stereo).
+ */
+export async function renderBandLimitedSfxBuffer(
+  sfx: SfxType,
+  durationSec = 2.4
+): Promise<AudioBuffer | null> {
+  if (sfx === 'none') return null;
+
+  if (sfx === 'rain' || sfx === 'storm' || sfx === 'water' || sfx === 'night' || sfx === 'dramatic_bg') {
+    return renderContinuousAmbienceBuffer(sfx);
+  }
+
+  const dur = sfx === 'door' ? 2.1 : sfx === 'footsteps' ? 2.0 : sfx === 'thunder' ? 2.8 : 1.9;
+  const length = Math.floor(dur * STUDIO_SAMPLE_RATE);
+  const ctx = new OfflineAudioContext(2, length, STUDIO_SAMPLE_RATE);
+
+  const masterLowpass = ctx.createBiquadFilter();
+  masterLowpass.type = 'lowpass';
+  masterLowpass.frequency.setValueAtTime(4000, 0);
+  masterLowpass.Q.setValueAtTime(0.7, 0);
+
+  const masterEnv = ctx.createGain();
+  masterEnv.gain.setValueAtTime(0.0001, 0);
+  masterEnv.gain.linearRampToValueAtTime(1.0, 0.04);
+  masterEnv.gain.setValueAtTime(1.0, dur - 0.18);
+  masterEnv.gain.linearRampToValueAtTime(0.0001, dur);
+
+  masterLowpass.connect(masterEnv);
+  masterEnv.connect(ctx.destination);
+
+  if (sfx === 'thunder') {
+    const thunderBuf = createPinkBrownNoiseBuffer(ctx, dur, 0.88, 707);
+    const tSrc = ctx.createBufferSource();
+    tSrc.buffer = thunderBuf;
+
+    const tHp = ctx.createBiquadFilter();
+    tHp.type = 'highpass';
+    tHp.frequency.setValueAtTime(52, 0);
+
+    const tLp = ctx.createBiquadFilter();
+    tLp.type = 'lowpass';
+    tLp.frequency.setValueAtTime(220, 0);
+    tLp.frequency.exponentialRampToValueAtTime(95, 1.4);
+
+    const tGain = ctx.createGain();
+    tGain.gain.setValueAtTime(0.01, 0);
+    tGain.gain.linearRampToValueAtTime(1.4, 0.12);
+    tGain.gain.linearRampToValueAtTime(0.7, 0.55);
+    tGain.gain.linearRampToValueAtTime(1.15, 0.85);
+    tGain.gain.exponentialRampToValueAtTime(0.01, dur - 0.05);
+
+    tSrc.connect(tHp);
+    tHp.connect(tLp);
+    tLp.connect(tGain);
+    tGain.connect(masterLowpass);
+    tSrc.start(0);
+  } else if (sfx === 'door') {
+    const clickBuf = createPinkBrownNoiseBuffer(ctx, 0.12, 0.3, 101);
+    const clickSrc = ctx.createBufferSource();
+    clickSrc.buffer = clickBuf;
+    const clickBp = ctx.createBiquadFilter();
+    clickBp.type = 'bandpass';
+    clickBp.frequency.setValueAtTime(1450, 0);
+    clickBp.Q.setValueAtTime(2.5, 0);
+    const clickGain = ctx.createGain();
+    clickGain.gain.setValueAtTime(0.85, 0.06);
+    clickGain.gain.exponentialRampToValueAtTime(0.001, 0.14);
+    clickSrc.connect(clickBp);
+    clickBp.connect(clickGain);
+    clickGain.connect(masterLowpass);
+    clickSrc.start(0.06);
+
+    const creakOsc = ctx.createOscillator();
+    creakOsc.type = 'triangle';
+    creakOsc.frequency.setValueAtTime(195, 0.16);
+    creakOsc.frequency.linearRampToValueAtTime(300, 0.52);
+    creakOsc.frequency.linearRampToValueAtTime(175, 1.0);
+
+    const creakNoise = createPinkBrownNoiseBuffer(ctx, 1.0, 0.5, 202);
+    const creakNoiseSrc = ctx.createBufferSource();
+    creakNoiseSrc.buffer = creakNoise;
+
+    const creakBp = ctx.createBiquadFilter();
+    creakBp.type = 'bandpass';
+    creakBp.frequency.setValueAtTime(280, 0.16);
+    creakBp.frequency.linearRampToValueAtTime(460, 0.56);
+    creakBp.Q.setValueAtTime(5.5, 0);
+
+    const creakGain = ctx.createGain();
+    creakGain.gain.setValueAtTime(0.001, 0.16);
+    creakGain.gain.linearRampToValueAtTime(0.7, 0.4);
+    creakGain.gain.linearRampToValueAtTime(0.35, 0.75);
+    creakGain.gain.exponentialRampToValueAtTime(0.001, 1.08);
+
+    creakOsc.connect(creakBp);
+    creakNoiseSrc.connect(creakBp);
+    creakBp.connect(creakGain);
+    creakGain.connect(masterLowpass);
+    creakOsc.start(0.16);
+    creakOsc.stop(1.1);
+    creakNoiseSrc.start(0.16);
+
+    const thudOsc = ctx.createOscillator();
+    thudOsc.type = 'sine';
+    thudOsc.frequency.setValueAtTime(92, 1.2);
+    thudOsc.frequency.exponentialRampToValueAtTime(48, 1.5);
+    const thudGain = ctx.createGain();
+    thudGain.gain.setValueAtTime(0.95, 1.2);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, 1.6);
+    thudOsc.connect(thudGain);
+    thudGain.connect(masterLowpass);
+    thudOsc.start(1.2);
+    thudOsc.stop(1.65);
+  } else if (sfx === 'footsteps') {
+    const times = [0.06, 0.5, 0.94, 1.38];
+    const stepBuf = createPinkBrownNoiseBuffer(ctx, 0.25, 0.65, 303);
+
+    times.forEach((t, idx) => {
+      const sSrc = ctx.createBufferSource();
+      sSrc.buffer = stepBuf;
+      const sBp = ctx.createBiquadFilter();
+      sBp.type = 'bandpass';
+      sBp.frequency.setValueAtTime(idx % 2 === 0 ? 320 : 285, t);
+      sBp.Q.setValueAtTime(1.5, t);
+      const sGain = ctx.createGain();
+      sGain.gain.setValueAtTime(0.001, t);
+      sGain.gain.linearRampToValueAtTime(0.95, t + 0.02);
+      sGain.gain.exponentialRampToValueAtTime(0.001, t + 0.19);
+      sSrc.connect(sBp);
+      sBp.connect(sGain);
+      sGain.connect(masterLowpass);
+      sSrc.start(t);
+
+      const subOsc = ctx.createOscillator();
+      subOsc.type = 'sine';
+      subOsc.frequency.setValueAtTime(85, t);
+      subOsc.frequency.exponentialRampToValueAtTime(46, t + 0.12);
+      const subGain = ctx.createGain();
+      subGain.gain.setValueAtTime(0.55, t);
+      subGain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+      subOsc.connect(subGain);
+      subGain.connect(masterLowpass);
+      subOsc.start(t);
+      subOsc.stop(t + 0.16);
+    });
+  } else if (sfx === 'water_splash') {
+    const splashBuf = createPinkBrownNoiseBuffer(ctx, dur, 0.35, 555);
+    const src = ctx.createBufferSource();
+    src.buffer = splashBuf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(650, 0.04);
+    bp.frequency.exponentialRampToValueAtTime(1650, 0.35);
+    bp.frequency.exponentialRampToValueAtTime(520, 1.3);
+    bp.Q.setValueAtTime(1.1, 0);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.01, 0);
+    g.gain.linearRampToValueAtTime(1.1, 0.08);
+    g.gain.exponentialRampToValueAtTime(0.01, 1.55);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(masterLowpass);
+    src.start(0);
+  } else if (sfx === 'laugh_sfx' || sfx === 'cry_sfx') {
+    const noiseBuf = createPinkBrownNoiseBuffer(ctx, dur, 0.5, 808);
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(sfx === 'laugh_sfx' ? 540 : 360, 0);
+    bp.Q.setValueAtTime(2.4, 0);
+
+    const cadenceGain = ctx.createGain();
+    cadenceGain.gain.setValueAtTime(0.001, 0);
+    const step = sfx === 'laugh_sfx' ? 0.22 : 0.52;
+    for (let t = 0.08; t < dur - 0.25; t += step) {
+      cadenceGain.gain.linearRampToValueAtTime(0.85, t + step * 0.35);
+      cadenceGain.gain.linearRampToValueAtTime(0.06, t + step * 0.85);
+    }
+    src.connect(bp);
+    bp.connect(cadenceGain);
+    cadenceGain.connect(masterLowpass);
+    src.start(0);
+  }
+
+  return ctx.startRendering();
+}
