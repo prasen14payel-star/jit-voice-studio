@@ -77,27 +77,126 @@ function inferEmotionFromText(context: string): EmotionType {
   return 'calm';
 }
 
-function inferRoleFromContext(context: string): { role: CharacterRole; speakerName: string } {
+interface RoleMatch {
+  role: CharacterRole;
+  speakerName: string;
+}
+
+const NAMED_CHARACTER_MAP: Array<{ pattern: RegExp; role: CharacterRole; label: string }> = [
+  { pattern: /(?:রোহন|রোহান|rohan|रोहन)/i, role: 'young_male', label: 'Rohan' },
+  { pattern: /(?:অমন|aman|अमन)/i, role: 'young_male', label: 'Aman' },
+  { pattern: /(?:আর্থার|arthur)/i, role: 'young_male', label: 'Arthur' },
+  { pattern: /(?:রিনা|rina|रीना)/i, role: 'young_female', label: 'Rina' },
+  { pattern: /(?:মীরা|meera|मीरा)/i, role: 'young_female', label: 'Meera' },
+  { pattern: /(?:মায়া|মায়া|maya|माया)/i, role: 'young_female', label: 'Maya' },
+  { pattern: /(?:রিয়া|রিয়া|riya|रिया)/i, role: 'young_female', label: 'Riya' },
+  { pattern: /(?:দাদু|দাদাভাই|দাদাজি|grandpa|grandfather|दादा|नाना)/i, role: 'elderly', label: 'Grandpa' },
+  { pattern: /(?:ঠাকুমা|ঠাকুরমা|দিদা|দিদিমা|grandma|grandmother|दादी|नानी)/i, role: 'elderly', label: 'Grandma' },
+];
+
+function inferRoleFromContext(context: string): RoleMatch {
   const t = context.toLowerCase();
+
+  for (const entry of NAMED_CHARACTER_MAP) {
+    if (entry.pattern.test(context)) {
+      return { role: entry.role, speakerName: entry.label };
+    }
+  }
+
   if (/(villain|thief|bandit|monster|devil|evil|ভিলেন|খলনায়ক|দুষ্ট|ডাকাত|রাক্ষস|गुंडा|राक्षस|खलनायक|डाकू)/i.test(t)) {
     return { role: 'villain', speakerName: 'Villain' };
   }
-  if (/(grandpa|grandma|grandfather|grandmother|elder|old man|old woman|দাদু|ঠাকুরমা|দিদা|দাদাভাই|বয়স্ক|दादी|दादा|नाना|नानी|बूढ़)/i.test(t)) {
-    return {
-      role: 'elderly',
-      speakerName: /দাদু|दादा|grandpa/i.test(t) ? 'Old Man' : /দাदी|ঠাকুরমা|grandma/i.test(t) ? 'Grandma' : 'Old Man',
-    };
-  }
-  if (/(little|child|kid|baby|ছোট্ট|খোকা|খুকু|বাচ্চা|নन्ही|नन्हे|बच्चा|বिटिया|बिटिया)/i.test(t)) {
+  if (/(little|child|kid|baby|ছোট্ট|খোকা|খুকু|বাচ্চা|নन्ही|नन्हे|बच्चा|बिटिया)/i.test(t)) {
     return { role: 'kid', speakerName: 'Child' };
   }
-  if (/(maya|rina|meera|girl|sister|woman|mother|she |her |দিদি|বোন|মা |মেয়ে|রিনা|মীরা|लड़की|बहन|माँ|मीरा|वह बोली)/i.test(t)) {
-    return { role: 'young_female', speakerName: 'Female Character' };
+  if (/(elder|old man|old woman|বয়স্ক|বৃদ্ধ|बूढ़)/i.test(t)) {
+    return { role: 'elderly', speakerName: 'Old Man' };
   }
-  if (/(rohan|aman|arthur|leo|boy|brother|man|father|he |his |ভাই|ছেলে|রোহন|বাবা|অমন|लड़का|भाई|पिता|अमन|वह बोला)/i.test(t)) {
-    return { role: 'young_male', speakerName: 'Male Character' };
+  if (/(girl|sister|woman|mother|she |her |দিদি|বোন|মা |মেয়ে|মেয়ে|लड़की|बहन|माँ|वह बोली)/i.test(t)) {
+    return { role: 'young_female', speakerName: 'Female' };
+  }
+  if (/(boy|brother|man|father|he |his |ভাই|ছেলে|বাবা|লড়কা|लड़का|भाई|पिता|वह बोला)/i.test(t)) {
+    return { role: 'young_male', speakerName: 'Male' };
   }
   return { role: 'narrator', speakerName: 'Narrator' };
+}
+
+function stripLeadingVocative(quoteText: string): string {
+  // Remove direct addressee greetings like "আরে দাদু," or "মা দেখো" so addressee isn't mistaken for speaker
+  return quoteText
+    .replace(/^(?:আরে|ওহে|ওগো|ও|শুনছো?|শোনো|hey|hi|hello|oh|अरे|सुनो)\s+[\p{L}\s]{1,22}[,!?:—-]\s*/iu, '')
+    .replace(/^(?:দাদু|ঠাকুমা|দিদা|মা|বাবা|দাদা|দিদি|mom|dad|grandpa|grandma|माँ|पिताजी|दादा|दादी)(?:[,!?:—-]|\s+(?:দেখো|শোনো|বলো|আসো|দেখুন|শুনুন))\s*/iu, '')
+    .trim();
+}
+
+const SPEECH_VERBS_PATTERN =
+  'বলে উঠল|বলে উঠলেন|বলল|বললেন|ডাকল|ডাকলেন|জিজ্ঞাসা করল|জিজ্ঞাসা করলেন|জানতে চাইল|জানতে চাইলেন|উত্তর দিল|উত্তর দিলেন|চেঁচিয়ে উঠল|ফিসফিস করে বলল|হেসে বলল|হেসে বললেন|কাঁদতে কাঁদতে বলল|রেগে বলল|চমকে বলল|said|asked|replied|answered|exclaimed|whispered|shouted|cried|called|cheered|बोला|बोली|कहा|पूछा|जवाब दिया';
+
+function inferSpeakerForQuote(
+  prevNarration: string,
+  nextNarration: string,
+  quoteText: string
+): RoleMatch {
+  // 1. Check explicit self-identification inside the quote first (e.g. "আরে দাদু, আমি রোহন!")
+  const selfIntroMatch = quoteText.match(
+    /(?:আমি|আমার নাম|i am|i'm|it's me|this is|my name is|मैं|मेरा नाम)\s+([\p{L}]{2,20})/iu
+  );
+  if (selfIntroMatch) {
+    const introCheck = inferRoleFromContext(selfIntroMatch[0]);
+    if (introCheck.role !== 'narrator') {
+      return introCheck;
+    }
+    return { role: 'young_male', speakerName: selfIntroMatch[1] };
+  }
+
+  // 2. Check preceding attribution clause right before the quote (e.g. "দাদু বললেন, \"কে ওখানে?\"")
+  const prevTail = prevNarration.split(/[.!?।]/).filter((s) => s.trim()).pop() || prevNarration;
+  const beforeVerbRegex = new RegExp(
+    `([^\\n,]{1,50}?)\\s+(?:${SPEECH_VERBS_PATTERN})[\\s,:—–-]*$`,
+    'iu'
+  );
+  const beforeVerbMatch = prevTail.match(beforeVerbRegex);
+  if (beforeVerbMatch) {
+    // Check from end of subject phrase backwards in case addressee appeared earlier (e.g. "দাদুর দরজায় দাঁড়িয়ে রোহন ডাকল")
+    const subjectTokens = beforeVerbMatch[1].trim().split(/\s+/);
+    for (let i = subjectTokens.length - 1; i >= 0; i--) {
+      const tokenMatch = inferRoleFromContext(subjectTokens.slice(i).join(' '));
+      if (tokenMatch.role !== 'narrator') {
+        return tokenMatch;
+      }
+    }
+  }
+
+  // 3. Check trailing attribution clause right after the quote (only first sentence before any comma-intro for next quote)
+  const firstAfterSentence = nextNarration.split(/[.!?।]/)[0]?.trim() || '';
+  if (firstAfterSentence && !/[,:]\s*$/.test(firstAfterSentence)) {
+    const afterVerbRegex = new RegExp(
+      `^[\\s,—–-]*(?:(?:${SPEECH_VERBS_PATTERN})\\s+([^\\n.!?।,]+)|([^\\n.!?।,]{2,28}?)\\s+(?:${SPEECH_VERBS_PATTERN}))`,
+      'iu'
+    );
+    const afterVerbMatch = firstAfterSentence.match(afterVerbRegex);
+    if (afterVerbMatch) {
+      const attrText = (afterVerbMatch[1] || afterVerbMatch[2] || '').trim();
+      const attrMatch = inferRoleFromContext(attrText);
+      if (attrMatch.role !== 'narrator') {
+        return attrMatch;
+      }
+    }
+  }
+
+  // 4. Fallback: strip vocative addressee from quote, then inspect quote & recent narration tail
+  const quoteBody = stripLeadingVocative(quoteText);
+  const bodyMatch = inferRoleFromContext(quoteBody);
+  if (bodyMatch.role !== 'narrator') {
+    return bodyMatch;
+  }
+
+  const tailMatch = inferRoleFromContext(prevTail);
+  if (tailMatch.role !== 'narrator') {
+    return tailMatch;
+  }
+
+  return { role: 'young_male', speakerName: 'Character' };
 }
 
 export function buildRuleBasedScript(
@@ -142,14 +241,14 @@ export function buildRuleBasedScript(
     if (colonMatch) {
       const speakerRaw = colonMatch[1].trim();
       const spoken = colonMatch[2].trim();
-      const inferred = inferRoleFromContext(speakerRaw + ' ' + spoken);
+      const inferred = inferRoleFromContext(speakerRaw);
       const emotion = inferEmotionFromText(spoken);
       const { sfx, timing } = inferOneShotSfxFromText(spoken);
       const censored = censorProfanity(spoken);
       lines.push({
         id: `line-${counter++}-${Date.now()}`,
         speakerName: speakerRaw,
-        role: inferred.role,
+        role: inferred.role === 'narrator' ? 'young_male' : inferred.role,
         emotion,
         text: spoken,
         sfx,
@@ -163,8 +262,9 @@ export function buildRuleBasedScript(
     const quoteRegex = /(["“][^"”]+["”])/g;
     const segments = para.split(quoteRegex).map((s) => s.trim()).filter(Boolean);
 
-    let lastNarrationContext = para;
-    for (const seg of segments) {
+    let lastNarrationContext = '';
+    for (let sIdx = 0; sIdx < segments.length; sIdx++) {
+      const seg = segments[sIdx];
       const isQuote =
         (seg.startsWith('"') && seg.endsWith('"')) ||
         (seg.startsWith('“') && seg.endsWith('”'));
@@ -172,14 +272,15 @@ export function buildRuleBasedScript(
       if (isQuote) {
         const cleanQuote = seg.slice(1, -1).trim();
         if (!cleanQuote) continue;
-        const roleInfo = inferRoleFromContext(lastNarrationContext + ' ' + cleanQuote);
+        const nextSeg = segments[sIdx + 1] || '';
+        const roleInfo = inferSpeakerForQuote(lastNarrationContext, nextSeg, cleanQuote);
         const emotion = inferEmotionFromText(lastNarrationContext + ' ' + cleanQuote);
         const { sfx, timing } = inferOneShotSfxFromText(cleanQuote);
         const censored = censorProfanity(cleanQuote);
 
         lines.push({
           id: `line-${counter++}-${Date.now()}`,
-          speakerName: roleInfo.speakerName === 'Narrator' ? 'Character' : roleInfo.speakerName,
+          speakerName: roleInfo.speakerName,
           role: roleInfo.role === 'narrator' ? 'young_male' : roleInfo.role,
           emotion,
           text: cleanQuote,

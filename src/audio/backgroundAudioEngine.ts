@@ -1,5 +1,6 @@
-import type { AmbienceSelection, StoryAmbienceType } from '../types/studio';
+import type { AmbienceSelection, SfxType, StoryAmbienceType } from '../types/studio';
 import { getCachedAmbienceBuffer } from './preRenderer';
+import { getSfxGainProfile } from './sfxEngine';
 
 export const AMBIENCE_SPEAKING_GAIN = 0.12;
 export const AMBIENCE_PAUSE_GAIN = 0.22;
@@ -7,8 +8,8 @@ export const ONE_SHOT_SFX_GAIN = 0.35;
 
 /**
  * Persistent Dual-Layer Audio Manager:
- * - Layer A: Continuous Story Ambience Bed looping seamlessly across ALL lines with smooth voice ducking (0.16 speaking / 0.28 pauses).
- * - Layer B: One-Shot Action Foley SFX played at exact dialogue cues (gain: 0.35).
+ * - Layer A: Continuous Story Ambience Bed looping seamlessly across ALL lines with smooth voice ducking (0.12 speaking / 0.22 pauses).
+ * - Layer B: One-Shot Action Foley SFX played at exact dialogue cues (gain: 0.42 for door, 0.35 for others).
  */
 export class BackgroundAudioEngine {
   private ctx: AudioContext;
@@ -128,13 +129,18 @@ export class BackgroundAudioEngine {
     this.fadeOutCurrentAmbience(0.25);
   }
 
-  public playOneShotSequential(buffer: AudioBuffer): Promise<void> {
+  private resolveOneShotGain(sfx?: SfxType): number {
+    if (!sfx || sfx === 'none') return ONE_SHOT_SFX_GAIN;
+    return getSfxGainProfile(sfx).baseGain || ONE_SHOT_SFX_GAIN;
+  }
+
+  public playOneShotSequential(buffer: AudioBuffer, sfx?: SfxType): Promise<void> {
     return new Promise((resolve) => {
       const src = this.ctx.createBufferSource();
       src.buffer = buffer;
 
       const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(ONE_SHOT_SFX_GAIN, this.ctx.currentTime);
+      gain.gain.setValueAtTime(this.resolveOneShotGain(sfx), this.ctx.currentTime);
 
       src.connect(gain);
       gain.connect(this.sfxMasterGain);
@@ -148,12 +154,12 @@ export class BackgroundAudioEngine {
     });
   }
 
-  public playOneShotOverlay(buffer: AudioBuffer) {
+  public playOneShotOverlay(buffer: AudioBuffer, sfx?: SfxType) {
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
 
     const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(ONE_SHOT_SFX_GAIN, this.ctx.currentTime);
+    gain.gain.setValueAtTime(this.resolveOneShotGain(sfx), this.ctx.currentTime);
 
     src.connect(gain);
     gain.connect(this.sfxMasterGain);

@@ -4,6 +4,7 @@ import type {
   PreRenderedLine,
   ReadingMode,
   ScriptLine,
+  SfxType,
   StoryAmbienceType,
 } from '../types/studio';
 import {
@@ -12,7 +13,7 @@ import {
   ONE_SHOT_SFX_GAIN,
 } from './backgroundAudioEngine';
 import { getCachedAmbienceBuffer } from './preRenderer';
-import { STUDIO_SAMPLE_RATE } from './sfxEngine';
+import { getSfxGainProfile, STUDIO_SAMPLE_RATE } from './sfxEngine';
 
 /**
  * OfflineAudioContext (44100Hz, Stereo) Master Mixer:
@@ -59,6 +60,7 @@ export async function exportDramaToMp3(
   interface ScheduledOneShot {
     buffer: AudioBuffer;
     startSec: number;
+    sfx: SfxType;
   }
   interface SpeechWindow {
     startSec: number;
@@ -82,6 +84,7 @@ export async function exportDramaToMp3(
       oneShotEvents.push({
         buffer: sfxBuf,
         startSec: cursorSec,
+        sfx: line.sfx,
       });
       cursorSec += sfxBuf.duration;
     }
@@ -90,6 +93,7 @@ export async function exportDramaToMp3(
       oneShotEvents.push({
         buffer: sfxBuf,
         startSec: cursorSec,
+        sfx: line.sfx,
       });
     }
 
@@ -112,6 +116,7 @@ export async function exportDramaToMp3(
       oneShotEvents.push({
         buffer: sfxBuf,
         startSec: cursorSec,
+        sfx: line.sfx,
       });
       cursorSec += sfxBuf.duration;
     }
@@ -163,12 +168,13 @@ export async function exportDramaToMp3(
     ambSrc.stop(totalDurationSec);
   }
 
-  // Layer B: One-Shot Action SFX cues (gain: 0.35 * sfxVolume)
+  // Layer B: One-Shot Action SFX cues (gain: 0.42 for door, 0.35 for others * sfxVolume)
   for (const ev of oneShotEvents) {
     const src = offlineCtx.createBufferSource();
     src.buffer = ev.buffer;
     const g = offlineCtx.createGain();
-    g.gain.setValueAtTime(ONE_SHOT_SFX_GAIN * sfxVolume, ev.startSec);
+    const cueGain = (getSfxGainProfile(ev.sfx).baseGain || ONE_SHOT_SFX_GAIN) * sfxVolume;
+    g.gain.setValueAtTime(cueGain, ev.startSec);
     src.connect(g);
     g.connect(offlineCtx.destination);
     src.start(ev.startSec);

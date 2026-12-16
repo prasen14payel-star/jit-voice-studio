@@ -24,8 +24,9 @@ function normalizeAudioBuffer(buffer: AudioBuffer, targetPeak: number, maxGain =
 
 export function getSfxGainProfile(sfx: SfxType): { baseGain: number; duckedGain: number } {
   switch (sfx) {
-    // Layer B: One-Shot Action SFX (gain: 0.35)
+    // Layer B: One-Shot Action SFX ('door' boosted to 0.42, other cues at 0.35)
     case 'door':
+      return { baseGain: 0.42, duckedGain: 0.30 };
     case 'thunder':
     case 'footsteps':
     case 'laugh_sfx':
@@ -307,7 +308,7 @@ export async function renderBandLimitedSfxBuffer(
     return renderContinuousAmbienceBuffer(sfx);
   }
 
-  const dur = sfx === 'door' ? 2.1 : sfx === 'footsteps' ? 2.0 : sfx === 'thunder' ? 2.8 : 1.9;
+  const dur = sfx === 'door' ? 1.32 : sfx === 'footsteps' ? 2.0 : sfx === 'thunder' ? 2.8 : 1.9;
   const length = Math.floor(dur * STUDIO_SAMPLE_RATE);
   const ctx = new OfflineAudioContext(2, length, STUDIO_SAMPLE_RATE);
 
@@ -352,62 +353,110 @@ export async function renderBandLimitedSfxBuffer(
     tGain.connect(masterLowpass);
     tSrc.start(0);
   } else if (sfx === 'door') {
-    const clickBuf = createPinkBrownNoiseBuffer(ctx, 0.12, 0.3, 101);
+    // Stage 1 (0.0s - 0.12s): Crisp metallic latch/handle click (Bandpass 2200Hz transient burst)
+    const clickBuf = createPinkBrownNoiseBuffer(ctx, 0.12, 0.2, 101);
     const clickSrc = ctx.createBufferSource();
     clickSrc.buffer = clickBuf;
     const clickBp = ctx.createBiquadFilter();
     clickBp.type = 'bandpass';
-    clickBp.frequency.setValueAtTime(1450, 0);
-    clickBp.Q.setValueAtTime(2.5, 0);
+    clickBp.frequency.setValueAtTime(2200, 0);
+    clickBp.Q.setValueAtTime(3.2, 0);
     const clickGain = ctx.createGain();
-    clickGain.gain.setValueAtTime(0.85, 0.06);
-    clickGain.gain.exponentialRampToValueAtTime(0.001, 0.14);
+    clickGain.gain.setValueAtTime(0.001, 0);
+    clickGain.gain.linearRampToValueAtTime(1.15, 0.015);
+    clickGain.gain.exponentialRampToValueAtTime(0.001, 0.115);
     clickSrc.connect(clickBp);
     clickBp.connect(clickGain);
     clickGain.connect(masterLowpass);
-    clickSrc.start(0.06);
+    clickSrc.start(0);
 
-    const creakOsc = ctx.createOscillator();
-    creakOsc.type = 'triangle';
-    creakOsc.frequency.setValueAtTime(195, 0.16);
-    creakOsc.frequency.linearRampToValueAtTime(300, 0.52);
-    creakOsc.frequency.linearRampToValueAtTime(175, 1.0);
+    const latchPing = ctx.createOscillator();
+    latchPing.type = 'triangle';
+    latchPing.frequency.setValueAtTime(2200, 0.01);
+    latchPing.frequency.exponentialRampToValueAtTime(1450, 0.075);
+    const latchPingGain = ctx.createGain();
+    latchPingGain.gain.setValueAtTime(0.45, 0.01);
+    latchPingGain.gain.exponentialRampToValueAtTime(0.001, 0.085);
+    latchPing.connect(latchPingGain);
+    latchPingGain.connect(masterLowpass);
+    latchPing.start(0.01);
+    latchPing.stop(0.09);
 
-    const creakNoise = createPinkBrownNoiseBuffer(ctx, 1.0, 0.5, 202);
+    // Stage 2 (0.12s - 0.95s): Slow wooden hinge creak (280Hz -> 540Hz -> 410Hz) + 28Hz LFO friction jitter + Bandpass (Q: 8, 900Hz)
+    const creakSaw = ctx.createOscillator();
+    creakSaw.type = 'sawtooth';
+    creakSaw.frequency.setValueAtTime(280, 0.12);
+    creakSaw.frequency.linearRampToValueAtTime(540, 0.54);
+    creakSaw.frequency.linearRampToValueAtTime(410, 0.95);
+
+    const creakTri = ctx.createOscillator();
+    creakTri.type = 'triangle';
+    creakTri.frequency.setValueAtTime(280, 0.12);
+    creakTri.frequency.linearRampToValueAtTime(540, 0.54);
+    creakTri.frequency.linearRampToValueAtTime(410, 0.95);
+
+    const jitterLfo = ctx.createOscillator();
+    jitterLfo.type = 'sine';
+    jitterLfo.frequency.setValueAtTime(28, 0.12);
+    const jitterDepth = ctx.createGain();
+    jitterDepth.gain.setValueAtTime(26, 0.12);
+    jitterLfo.connect(jitterDepth);
+    jitterDepth.connect(creakSaw.frequency);
+    jitterDepth.connect(creakTri.frequency);
+
+    const creakNoise = createPinkBrownNoiseBuffer(ctx, 0.85, 0.45, 202);
     const creakNoiseSrc = ctx.createBufferSource();
     creakNoiseSrc.buffer = creakNoise;
+    const creakNoiseGain = ctx.createGain();
+    creakNoiseGain.gain.setValueAtTime(0.35, 0.12);
 
     const creakBp = ctx.createBiquadFilter();
     creakBp.type = 'bandpass';
-    creakBp.frequency.setValueAtTime(280, 0.16);
-    creakBp.frequency.linearRampToValueAtTime(460, 0.56);
-    creakBp.Q.setValueAtTime(5.5, 0);
+    creakBp.frequency.setValueAtTime(900, 0.12);
+    creakBp.Q.setValueAtTime(8, 0.12);
 
     const creakGain = ctx.createGain();
-    creakGain.gain.setValueAtTime(0.001, 0.16);
-    creakGain.gain.linearRampToValueAtTime(0.7, 0.4);
-    creakGain.gain.linearRampToValueAtTime(0.35, 0.75);
-    creakGain.gain.exponentialRampToValueAtTime(0.001, 1.08);
+    creakGain.gain.setValueAtTime(0.001, 0.12);
+    creakGain.gain.linearRampToValueAtTime(0.95, 0.24);
+    creakGain.gain.linearRampToValueAtTime(0.75, 0.58);
+    creakGain.gain.linearRampToValueAtTime(0.55, 0.84);
+    creakGain.gain.exponentialRampToValueAtTime(0.001, 0.95);
 
-    creakOsc.connect(creakBp);
-    creakNoiseSrc.connect(creakBp);
+    const sawMix = ctx.createGain();
+    sawMix.gain.setValueAtTime(0.65, 0.12);
+    const triMix = ctx.createGain();
+    triMix.gain.setValueAtTime(0.45, 0.12);
+
+    creakSaw.connect(sawMix);
+    creakTri.connect(triMix);
+    sawMix.connect(creakBp);
+    triMix.connect(creakBp);
+    creakNoiseSrc.connect(creakNoiseGain);
+    creakNoiseGain.connect(creakBp);
     creakBp.connect(creakGain);
     creakGain.connect(masterLowpass);
-    creakOsc.start(0.16);
-    creakOsc.stop(1.1);
-    creakNoiseSrc.start(0.16);
 
+    jitterLfo.start(0.12);
+    jitterLfo.stop(0.96);
+    creakSaw.start(0.12);
+    creakSaw.stop(0.96);
+    creakTri.start(0.12);
+    creakTri.stop(0.96);
+    creakNoiseSrc.start(0.12);
+
+    // Stage 3 (0.95s - 1.15s): Soft low-end wooden frame thud (95Hz sine decay)
     const thudOsc = ctx.createOscillator();
     thudOsc.type = 'sine';
-    thudOsc.frequency.setValueAtTime(92, 1.2);
-    thudOsc.frequency.exponentialRampToValueAtTime(48, 1.5);
+    thudOsc.frequency.setValueAtTime(95, 0.95);
+    thudOsc.frequency.exponentialRampToValueAtTime(52, 1.15);
     const thudGain = ctx.createGain();
-    thudGain.gain.setValueAtTime(0.95, 1.2);
-    thudGain.gain.exponentialRampToValueAtTime(0.001, 1.6);
+    thudGain.gain.setValueAtTime(0.001, 0.94);
+    thudGain.gain.linearRampToValueAtTime(0.95, 0.965);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, 1.15);
     thudOsc.connect(thudGain);
     thudGain.connect(masterLowpass);
-    thudOsc.start(1.2);
-    thudOsc.stop(1.65);
+    thudOsc.start(0.94);
+    thudOsc.stop(1.18);
   } else if (sfx === 'footsteps') {
     const times = [0.06, 0.5, 0.94, 1.38];
     const stepBuf = createPinkBrownNoiseBuffer(ctx, 0.25, 0.65, 303);

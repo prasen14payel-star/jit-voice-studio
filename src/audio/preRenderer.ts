@@ -119,7 +119,7 @@ export async function preRenderSingleLine(
       if (!trimmed) continue;
       try {
         const wavBase64 = await fetchTtsWavBase64(trimmed, line, language, mode);
-        const processedBuffer = await processSpeechWavToStudioBuffer(decodeCtx, wavBase64);
+        const processedBuffer = await processSpeechWavToStudioBuffer(decodeCtx, wavBase64, line.role);
         segments.push({
           lineId: line.id,
           kind: 'speech',

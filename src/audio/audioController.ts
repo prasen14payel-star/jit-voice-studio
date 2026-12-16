@@ -108,7 +108,7 @@ export class StudioAudioController {
     await this.unlockContext();
     const buf = await getCachedSfxBuffer(sfx, 2.5);
     if (!buf || !this.bgEngine) return;
-    this.bgEngine.playOneShotOverlay(buf);
+    this.bgEngine.playOneShotOverlay(buf, sfx);
   }
 
   public async previewBeep() {
@@ -258,12 +258,12 @@ export class StudioAudioController {
         const oneShotBuf = preRendered?.sfxBuffer || null;
 
         if (oneShotBuf && line.sfx !== 'none' && line.sfxTiming === 'before') {
-          await this.bgEngine?.playOneShotSequential(oneShotBuf);
+          await this.bgEngine?.playOneShotSequential(oneShotBuf, line.sfx);
           if (myRunId !== this.runId) return;
         }
 
         if (oneShotBuf && line.sfx !== 'none' && line.sfxTiming === 'during') {
-          this.bgEngine?.playOneShotOverlay(oneShotBuf);
+          this.bgEngine?.playOneShotOverlay(oneShotBuf, line.sfx);
         }
 
         const playableSegments = preRendered?.segments.filter((s) => Boolean(s.buffer)) ?? [];
@@ -276,7 +276,7 @@ export class StudioAudioController {
           return;
         }
 
-        // Duck Layer A ambience to 0.16 while character speaks
+        // Duck Layer A ambience to 0.12 while character speaks
         this.bgEngine?.setSpeakingState(true);
 
         for (const seg of playableSegments) {
@@ -293,11 +293,11 @@ export class StudioAudioController {
 
         if (myRunId !== this.runId) return;
 
-        // Swell Layer A ambience to 0.28 during pause between dialogues
+        // Swell Layer A ambience to 0.22 during pause between dialogues
         this.bgEngine?.setSpeakingState(false);
 
         if (oneShotBuf && line.sfx !== 'none' && line.sfxTiming === 'after') {
-          await this.bgEngine?.playOneShotSequential(oneShotBuf);
+          await this.bgEngine?.playOneShotSequential(oneShotBuf, line.sfx);
           if (myRunId !== this.runId) return;
         }
 

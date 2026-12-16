@@ -160,21 +160,21 @@ function formatApiError(err: unknown): { status: number; message: string; code: 
   };
 }
 
-function getVoiceForRole(role: string): 'Charon' | 'Puck' | 'Kore' | 'Fenrir' | 'Orus' | 'Zephyr' {
+function getVoiceForRole(role: string): 'Leda' | 'Fenrir' | 'Aoede' | 'Charon' | 'Zephyr' | 'Orus' {
   switch (role) {
+    case 'kid':
+      return 'Leda';
     case 'young_male':
-      return 'Puck';
-    case 'young_female':
-      return 'Kore';
-    case 'elderly':
       return 'Fenrir';
+    case 'young_female':
+      return 'Aoede';
+    case 'elderly':
+      return 'Charon';
     case 'villain':
       return 'Orus';
-    case 'kid':
-      return 'Zephyr';
     case 'narrator':
     default:
-      return 'Charon';
+      return 'Zephyr';
   }
 }
 
@@ -253,11 +253,11 @@ function buildTtsStyleDirection(
   }
 
   const roleDescriptions: Record<string, string> = {
-    narrator: 'warm, expressive Indian radio drama narrator',
-    kid: 'bright, innocent, playful young child',
-    young_male: 'clear, warm, conversational young Indian man',
-    young_female: 'soft, expressive, natural Indian woman',
-    elderly: 'deep, calm, wise old man grandfather with measured cadence',
+    narrator: 'neutral, steady, balanced studio storyteller at a clear 1.0x pace, distinct from characters',
+    kid: 'bright, innocent, youthful high-pitched young child speaking with a lively, energetic 1.08x cadence',
+    young_male: 'clear, energetic, resonant young adult Indian man speaking at a crisp 1.02x conversational cadence',
+    young_female: 'distinct, warm, melodic young Indian woman with expressive feminine timbre',
+    elderly: 'deep, mature, slightly gravelly wise grandfather/elderly voice speaking at a slow, measured 0.88x pace with thoughtful pauses',
     villain: 'menacing, gritty, intimidating villain antagonist',
   };
 
@@ -451,6 +451,7 @@ Rules:
 Convert the story into an expressive multi-character radio drama script in ${langLabel} (keep original language if already in ${langLabel}, or translate naturally).
 Rules:
 - Set top-level "storyAmbience" matching the story's main setting from ONLY: "rain", "night", "water", "storm", "wind", "dramatic_bg" (default to "dramatic_bg" if no weather or outdoor setting is mentioned, or "night" for night/horror/darkness).
+- SPEAKER ATTRIBUTION RULE: Carefully analyze WHO is actually speaking each quoted dialogue rather than who is being addressed! For example, if a quote says "আরে দাদু, আমি রোহন!..." or "Hey Grandpa, it's me Rohan!", the addressee is Grandpa and the actual speaker is Rohan ("young_male"), NOT Old Man ("elderly"). Check surrounding narration verbs (e.g., "রোহন বলল", "দাদু বললেন") and first-person self-identifications before assigning speakerName and role.
 - Identify speakers consistently. Use roles ONLY from: "narrator", "young_male", "young_female", "elderly", "villain", "kid".
 - Assign exact emotion ONLY from: "calm", "angry", "laughing", "scared", "crying", "whisper".
 - MANDATORY Action SFX Tagging: NEVER leave all lines as "none". Actively assign matching per-line "sfx" from ONLY: "none", "door", "thunder", "footsteps", "laugh_sfx", "cry_sfx", "water_splash" whenever matching story events occur (e.g., "water_splash" for pond/পুকুর/জল/water, "footsteps" for walking/এগিয়ে গিয়ে/steps, "laugh_sfx" for হাসি/laugh, "cry_sfx" for চিৎকার/কান্না/cry/scream, "door" for দরজা/door/knock, "thunder" for রাত/অন্ধকার/ঝড়/night/dark/storm).
