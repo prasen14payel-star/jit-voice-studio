@@ -166,7 +166,7 @@ export default function App() {
       setScript(generatedScript);
       setPreBufferProgress(14);
 
-      const { renderedMap, fallbackCount } = await preRenderFullProduction(
+      const { renderedMap, failedCount, firstErrorReason } = await preRenderFullProduction(
         generatedScript.lines,
         generatedScript.storyAmbience || 'dramatic_bg',
         generatedScript.language,
@@ -185,17 +185,18 @@ export default function App() {
 
       setPreRenderedMap(renderedMap);
 
-      if (usedLocalFallback) {
-        setNoticeMsg(
-          'Script directed locally and all 44.1kHz studio buffers + ambience are pre-rendered. Click Play All or Download MP3.'
+      if (failedCount > 0) {
+        setErrorMsg(
+          firstErrorReason ||
+            `Gemini voice synthesis failed on ${failedCount} line(s). Click Re-voice to retry.`
         );
-      } else if (fallbackCount > 0) {
+      } else if (usedLocalFallback) {
         setNoticeMsg(
-          `Pre-buffering complete (${fallbackCount} line(s) using Indian Web Speech fallback). Ready to play.`
+          'Script directed locally and all 44.1kHz Gemini AI voices + ambience are pre-rendered. Click Play All or Download MP3.'
         );
       } else {
         setNoticeMsg(
-          'Studio production 100% pre-buffered with continuous story ambience and Foley cues. Click Play All or Download MP3.'
+          'Studio production 100% pre-buffered with Gemini AI voices, continuous story ambience, and Foley cues. Click Play All or Download MP3.'
         );
       }
     } catch (err) {
@@ -211,10 +212,11 @@ export default function App() {
     }
   };
 
-  const handlePlayFrom = (startIndex: number) => {
+  const handlePlayFrom = async (startIndex: number) => {
     if (!script || script.lines.length === 0 || isPreBuffering) return;
     setErrorMsg(null);
-    void controllerRef.current?.playPreRenderedQueue(
+    await controllerRef.current?.unlockContext();
+    await controllerRef.current?.playPreRenderedQueue(
       script.lines,
       preRenderedMap,
       script.language,
@@ -226,13 +228,18 @@ export default function App() {
   };
 
   const handlePause = () => controllerRef.current?.pause();
-  const handleResume = () => controllerRef.current?.resume();
-  const handleStop = () => controllerRef.current?.stop();
-  const handlePreviewSfx = (sfx: SfxType) => {
-    void controllerRef.current?.previewSfx(sfx);
+  const handleResume = async () => {
+    await controllerRef.current?.unlockContext();
+    await controllerRef.current?.resume();
   };
-  const handlePreviewBeep = () => {
-    void controllerRef.current?.previewBeep();
+  const handleStop = () => controllerRef.current?.stop();
+  const handlePreviewSfx = async (sfx: SfxType) => {
+    await controllerRef.current?.unlockContext();
+    await controllerRef.current?.previewSfx(sfx);
+  };
+  const handlePreviewBeep = async () => {
+    await controllerRef.current?.unlockContext();
+    await controllerRef.current?.previewBeep();
   };
 
   const handleUpdateLine = (lineId: string, patch: Partial<ScriptLine>) => {
@@ -270,6 +277,9 @@ export default function App() {
       const decodeCtx = await controllerRef.current!.unlockContext();
       const rendered = await preRenderSingleLine(line, script.language, script.mode, decodeCtx);
       setPreRenderedMap((prev) => ({ ...prev, [line.id]: rendered }));
+      if (rendered.source === 'error') {
+        setErrorMsg(rendered.errorReason || 'Could not re-synthesize line with Gemini TTS.');
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not re-synthesize line.');
     } finally {
@@ -289,7 +299,7 @@ export default function App() {
 
     if (readyCount === 0) {
       setErrorMsg(
-        'MP3 export requires studio-synthesized audio buffers, which are unavailable in Web Speech fallback mode.'
+        'No synthesized studio voice buffers are ready yet. Click Re-voice on lines to synthesize Gemini audio.'
       );
       return;
     }

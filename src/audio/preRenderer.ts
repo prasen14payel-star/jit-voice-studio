@@ -50,7 +50,7 @@ export function buildLineCacheKey(line: ScriptLine, language: OutputLanguage, mo
   return `${language}::${mode}::${line.role}::${line.emotion}::${line.speakerName}::${line.text}`;
 }
 
-async function fetchTtsWavBase64(
+async function requestTtsOnce(
   text: string,
   line: ScriptLine,
   language: OutputLanguage,
@@ -70,9 +70,29 @@ async function fetchTtsWavBase64(
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.wavBase64) {
-    throw new Error(data.error || 'TTS synthesis failed');
+    throw new Error(data.error || `Gemini TTS failed with status ${res.status}`);
   }
   return data.wavBase64 as string;
+}
+
+async function fetchTtsWavBase64(
+  text: string,
+  line: ScriptLine,
+  language: OutputLanguage,
+  mode: ReadingMode
+): Promise<string> {
+  try {
+    return await requestTtsOnce(text, line, language, mode);
+  } catch (firstErr) {
+    const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+    // Do not retry invalid API key errors
+    if (firstMsg.includes('API key is invalid') || firstMsg.includes('403')) {
+      throw firstErr;
+    }
+    // Automatically retry once after brief backoff
+    await new Promise((r) => setTimeout(r, 450));
+    return await requestTtsOnce(text, line, language, mode);
+  }
 }
 
 export async function preRenderSingleLine(
@@ -83,8 +103,9 @@ export async function preRenderSingleLine(
 ): Promise<PreRenderedLine> {
   const censored = censorProfanity(line.text);
   const beepBuffer = await getSharedBeepBuffer();
+  const sfxBuffer = await getCachedSfxBuffer(line.sfx, 2.6);
   const segments: PreRenderedSegment[] = [];
-  let usedFallback = false;
+  let errorReason: string | undefined;
 
   for (const part of censored.parts) {
     if (part.type === 'beep') {
@@ -104,25 +125,23 @@ export async function preRenderSingleLine(
           kind: 'speech',
           buffer: processedBuffer,
         });
-      } catch {
-        usedFallback = true;
+      } catch (err) {
+        errorReason = err instanceof Error ? err.message : 'Gemini TTS request failed';
         segments.push({
           lineId: line.id,
           kind: 'speech',
           buffer: null,
-          fallbackText: trimmed,
         });
       }
     }
   }
 
-  const sfxBuffer = await getCachedSfxBuffer(line.sfx, 2.6);
-
   return {
     lineId: line.id,
     segments,
     sfxBuffer,
-    source: usedFallback ? 'webspeech-fallback' : 'studio-buffer',
+    source: errorReason ? 'error' : 'studio-buffer',
+    errorReason,
     cacheKey: buildLineCacheKey(line, language, mode),
   };
 }
@@ -134,7 +153,11 @@ export async function preRenderFullProduction(
   mode: ReadingMode,
   decodeCtx: BaseAudioContext,
   onProgress: (percent: number, label: string) => void
-): Promise<{ renderedMap: Record<string, PreRenderedLine>; fallbackCount: number }> {
+): Promise<{
+  renderedMap: Record<string, PreRenderedLine>;
+  failedCount: number;
+  firstErrorReason: string | null;
+}> {
   onProgress(15, 'Preparing voices & mixing studio sound...');
 
   // Pre-warm beep & story ambience bed in parallel
@@ -142,17 +165,21 @@ export async function preRenderFullProduction(
 
   const renderedMap: Record<string, PreRenderedLine> = {};
   let completed = 0;
-  let fallbackCount = 0;
+  let failedCount = 0;
+  let firstErrorReason: string | null = null;
   let cursor = 0;
-  const concurrency = 3;
+  const concurrency = 2;
 
   const worker = async () => {
     while (cursor < lines.length) {
       const idx = cursor++;
       const line = lines[idx];
       const rendered = await preRenderSingleLine(line, language, mode, decodeCtx);
-      if (rendered.source === 'webspeech-fallback') {
-        fallbackCount++;
+      if (rendered.source === 'error') {
+        failedCount++;
+        if (!firstErrorReason && rendered.errorReason) {
+          firstErrorReason = rendered.errorReason;
+        }
       }
       renderedMap[line.id] = rendered;
       completed++;
@@ -164,5 +191,5 @@ export async function preRenderFullProduction(
   await Promise.all(Array.from({ length: Math.min(concurrency, lines.length) }, () => worker()));
 
   onProgress(100, 'Preparing voices & mixing studio sound... 100%');
-  return { renderedMap, fallbackCount };
+  return { renderedMap, failedCount, firstErrorReason };
 }

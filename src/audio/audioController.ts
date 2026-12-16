@@ -1,7 +1,5 @@
 import type {
   AmbienceSelection,
-  CharacterRole,
-  EmotionType,
   OutputLanguage,
   PreRenderedLine,
   ReadingMode,
@@ -19,125 +17,6 @@ export interface PlaybackCallbacks {
   onActiveLineChange: (lineId: string | null, lineIndex: number) => void;
   onFinish: () => void;
   onError: (msg: string) => void;
-}
-
-function getWebSpeechProfile(role: CharacterRole, emotion: EmotionType) {
-  let pitch = 1.0;
-  let rate = 0.98;
-  let volume = 1.0;
-
-  switch (role) {
-    case 'kid':
-      pitch = 1.46;
-      rate = 1.06;
-      break;
-    case 'young_female':
-      pitch = 1.22;
-      rate = 1.0;
-      break;
-    case 'young_male':
-      pitch = 0.94;
-      rate = 0.98;
-      break;
-    case 'elderly':
-      pitch = 0.74;
-      rate = 0.84;
-      break;
-    case 'narrator':
-    default:
-      pitch = 0.98;
-      rate = 0.95;
-      break;
-  }
-
-  switch (emotion) {
-    case 'crying':
-      pitch *= 1.04;
-      rate *= 0.82;
-      volume = 0.92;
-      break;
-    case 'laughing':
-      pitch *= 1.14;
-      rate *= 1.12;
-      break;
-    case 'angry':
-      pitch *= 0.95;
-      rate *= 1.15;
-      break;
-    case 'shy':
-      pitch *= 1.08;
-      rate *= 0.88;
-      volume = 0.85;
-      break;
-    case 'scared':
-      pitch *= 1.12;
-      rate *= 1.06;
-      volume = 0.9;
-      break;
-    case 'calm':
-    default:
-      break;
-  }
-
-  return {
-    pitch: Math.max(0.5, Math.min(2.0, pitch)),
-    rate: Math.max(0.6, Math.min(1.8, rate)),
-    volume,
-  };
-}
-
-function selectBestIndianVoice(
-  voices: SpeechSynthesisVoice[],
-  language: OutputLanguage,
-  role: CharacterRole
-): SpeechSynthesisVoice | null {
-  const targetLocale = language === 'bn' ? 'bn-IN' : language === 'hi' ? 'hi-IN' : 'en-IN';
-  const candidates = voices.filter(
-    (v) => v.lang.toLowerCase().startsWith(language) || v.lang.toLowerCase() === targetLocale.toLowerCase()
-  );
-  if (!candidates.length) return null;
-
-  const femaleHint = role === 'young_female' || role === 'kid';
-  const scored = candidates.map((v) => {
-    let score = 0;
-    const name = v.name.toLowerCase();
-    const lang = v.lang.toLowerCase();
-    if (lang === targetLocale.toLowerCase()) score += 10;
-    if (lang.includes('in')) score += 6;
-    if (/(natural|google|neural|online|swara|tanishaa|neerja|heera|madhur|bashkar|prabhat|ravi)/i.test(name)) {
-      score += 8;
-    }
-    if (femaleHint && /(female|woman|swara|tanishaa|neerja|heera|kalpana|lekha)/i.test(name)) {
-      score += 4;
-    } else if (!femaleHint && /(male|man|madhur|bashkar|prabhat|ravi|hemant)/i.test(name)) {
-      score += 4;
-    }
-    return { voice: v, score };
-  });
-
-  scored.sort((a, b) => b.score - a.score);
-  return scored[0]?.voice || candidates[0];
-}
-
-function splitIntoBreathingClauses(text: string): Array<{ text: string; pauseAfterMs: number }> {
-  const parts: Array<{ text: string; pauseAfterMs: number }> = [];
-  const regex = /([^,।.!?]+)([,।.!?]+)?/g;
-  let match: RegExpExecArray | null;
-
-  while ((match = regex.exec(text)) !== null) {
-    const phrase = (match[1] || '').trim();
-    const punct = (match[2] || '').trim();
-    if (!phrase) continue;
-    let pauseAfterMs = 0;
-    if (punct.includes(',') || punct.includes(';')) {
-      pauseAfterMs = 250;
-    } else if (/[।.!?]/.test(punct)) {
-      pauseAfterMs = 500;
-    }
-    parts.push({ text: phrase + punct, pauseAfterMs });
-  }
-
-  return parts.length ? parts : [{ text, pauseAfterMs: 0 }];
 }
 
 export class StudioAudioController {
@@ -181,7 +60,7 @@ export class StudioAudioController {
 
       this.bgEngine = new BackgroundAudioEngine(this.ctx, this.sfxGain);
     }
-    if (this.ctx.state === 'suspended') {
+    if (this.ctx.state !== 'running') {
       await this.ctx.resume();
     }
     return this.ctx;
@@ -257,9 +136,6 @@ export class StudioAudioController {
     });
     this.activeSources.clear();
     this.bgEngine?.stopAll();
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
   }
 
   public stop() {
@@ -278,20 +154,14 @@ export class StudioAudioController {
     if (this.ctx && this.ctx.state === 'running') {
       void this.ctx.suspend();
     }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.pause();
-    }
     this.status = 'paused';
     this.callbacks.onStatusChange('paused');
   }
 
-  public resume() {
+  public async resume() {
     if (this.status !== 'paused') return;
-    if (this.ctx && this.ctx.state === 'suspended') {
-      void this.ctx.resume();
-    }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.resume();
+    if (this.ctx && this.ctx.state !== 'running') {
+      await this.ctx.resume();
     }
     this.status = 'playing';
     this.callbacks.onStatusChange('playing');
@@ -320,55 +190,6 @@ export class StudioAudioController {
       };
       src.start();
     });
-  }
-
-  private speakSingleClause(
-    text: string,
-    role: CharacterRole,
-    emotion: EmotionType,
-    language: OutputLanguage,
-    myRunId: number
-  ): Promise<void> {
-    return new Promise((resolve) => {
-      if (myRunId !== this.runId || typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        resolve();
-        return;
-      }
-      const utter = new SpeechSynthesisUtterance(text);
-      const profile = getWebSpeechProfile(role, emotion);
-      utter.lang = language === 'bn' ? 'bn-IN' : language === 'hi' ? 'hi-IN' : 'en-IN';
-      utter.pitch = profile.pitch;
-      utter.rate = Math.max(0.5, Math.min(2.0, profile.rate * this.speed));
-      utter.volume = profile.volume;
-
-      const voices = window.speechSynthesis.getVoices();
-      const chosen = selectBestIndianVoice(voices, language, role);
-      if (chosen) {
-        utter.voice = chosen;
-      }
-
-      utter.onend = () => resolve();
-      utter.onerror = () => resolve();
-      window.speechSynthesis.speak(utter);
-    });
-  }
-
-  private async playWebSpeechFallback(
-    text: string,
-    role: CharacterRole,
-    emotion: EmotionType,
-    language: OutputLanguage,
-    myRunId: number
-  ): Promise<void> {
-    const clauses = splitIntoBreathingClauses(text);
-    for (let i = 0; i < clauses.length; i++) {
-      if (myRunId !== this.runId) return;
-      await this.speakSingleClause(clauses[i].text, role, emotion, language, myRunId);
-      if (myRunId !== this.runId) return;
-      if (clauses[i].pauseAfterMs > 0 && i < clauses.length - 1) {
-        await this.waitWithPauseSupport(clauses[i].pauseAfterMs, myRunId);
-      }
-    }
   }
 
   private waitWithPauseSupport(ms: number, myRunId: number): Promise<void> {
@@ -401,12 +222,13 @@ export class StudioAudioController {
   public async playPreRenderedQueue(
     lines: ScriptLine[],
     preRenderedMap: Record<string, PreRenderedLine>,
-    language: OutputLanguage,
+    _language: OutputLanguage,
     ambienceSelection: AmbienceSelection,
     storyDefaultAmbience: StoryAmbienceType,
     mode: ReadingMode,
     startIndex = 0
   ) {
+    await this.unlockContext();
     this.stop();
     const myRunId = ++this.runId;
     await this.unlockContext();
@@ -414,14 +236,12 @@ export class StudioAudioController {
     this.status = 'playing';
     this.callbacks.onStatusChange('playing');
 
-    // Start Layer A continuous story ambience bed (in Drama mode auto starts storyDefaultAmbience; in Host mode auto stays clean unless manually selected)
     const effectiveAmbience: AmbienceSelection =
       ambienceSelection === 'auto' && mode === 'host' ? 'off' : ambienceSelection;
 
     await this.bgEngine?.startAmbience(effectiveAmbience, storyDefaultAmbience, false);
     if (myRunId !== this.runId) return;
 
-    // Brief 350ms atmospheric intro swell before Line 1 begins
     if (effectiveAmbience !== 'off') {
       await this.waitWithPauseSupport(350, myRunId);
       if (myRunId !== this.runId) return;
@@ -437,42 +257,38 @@ export class StudioAudioController {
         const preRendered = preRenderedMap[line.id];
         const oneShotBuf = preRendered?.sfxBuffer || null;
 
-        // Layer B: Before-speech one-shot Foley SFX (gain: 0.35)
         if (oneShotBuf && line.sfx !== 'none' && line.sfxTiming === 'before') {
           await this.bgEngine?.playOneShotSequential(oneShotBuf);
           if (myRunId !== this.runId) return;
         }
 
-        // Layer B: During-speech one-shot Foley SFX overlay
         if (oneShotBuf && line.sfx !== 'none' && line.sfxTiming === 'during') {
           this.bgEngine?.playOneShotOverlay(oneShotBuf);
+        }
+
+        const playableSegments = preRendered?.segments.filter((s) => Boolean(s.buffer)) ?? [];
+        if (playableSegments.length === 0) {
+          const reason =
+            preRendered?.errorReason ||
+            `Line ${i + 1} has no Gemini voice buffer. Click Re-voice to synthesize.`;
+          this.callbacks.onError(reason);
+          this.stop();
+          return;
         }
 
         // Duck Layer A ambience to 0.16 while character speaks
         this.bgEngine?.setSpeakingState(true);
 
-        if (preRendered && preRendered.segments.length > 0) {
-          for (const seg of preRendered.segments) {
-            if (myRunId !== this.runId) break;
-            if (seg.buffer) {
-              await this.playBufferSequential(
-                seg.buffer,
-                this.voiceGain!,
-                seg.kind === 'beep' ? 1.0 : this.speed,
-                myRunId
-              );
-            } else if (seg.fallbackText) {
-              await this.playWebSpeechFallback(
-                seg.fallbackText,
-                line.role,
-                line.emotion,
-                language,
-                myRunId
-              );
-            }
+        for (const seg of playableSegments) {
+          if (myRunId !== this.runId) break;
+          if (seg.buffer) {
+            await this.playBufferSequential(
+              seg.buffer,
+              this.voiceGain!,
+              seg.kind === 'beep' ? 1.0 : this.speed,
+              myRunId
+            );
           }
-        } else {
-          await this.playWebSpeechFallback(line.text, line.role, line.emotion, language, myRunId);
         }
 
         if (myRunId !== this.runId) return;
@@ -480,20 +296,17 @@ export class StudioAudioController {
         // Swell Layer A ambience to 0.28 during pause between dialogues
         this.bgEngine?.setSpeakingState(false);
 
-        // Layer B: After-speech one-shot Foley SFX
         if (oneShotBuf && line.sfx !== 'none' && line.sfxTiming === 'after') {
           await this.bgEngine?.playOneShotSequential(oneShotBuf);
           if (myRunId !== this.runId) return;
         }
 
-        // Natural breathing pause between turns
         if (i < lines.length - 1) {
           await this.waitWithPauseSupport(380, myRunId);
         }
       }
 
       if (myRunId === this.runId) {
-        // Brief atmospheric tail before fading out Layer A
         if (effectiveAmbience !== 'off') {
           await this.waitWithPauseSupport(450, myRunId);
         }

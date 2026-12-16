@@ -3,7 +3,7 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, Modality, Type } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,8 +26,8 @@ const audioAi = new GoogleGenAI({
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const ALLOWED_LANGUAGES = new Set(['bn', 'hi', 'en']);
-const ALLOWED_ROLES = new Set(['narrator', 'kid', 'young_male', 'young_female', 'elderly']);
-const ALLOWED_EMOTIONS = new Set(['calm', 'crying', 'laughing', 'angry', 'shy', 'scared']);
+const ALLOWED_ROLES = new Set(['narrator', 'kid', 'young_male', 'young_female', 'elderly', 'villain']);
+const ALLOWED_EMOTIONS = new Set(['calm', 'crying', 'laughing', 'angry', 'shy', 'scared', 'whisper']);
 const ALLOWED_AMBIENCE = new Set(['rain', 'night', 'water', 'storm', 'wind', 'dramatic_bg']);
 const ALLOWED_SFX = new Set([
   'none',
@@ -44,14 +44,41 @@ const ALLOWED_SFX = new Set([
   'dramatic_bg',
 ]);
 
+// Cooldown timestamps if free-tier daily RPD limit (10/day) is hit on TTS models
+let liteTtsCooldownUntil = 0;
+let previewTtsCooldownUntil = 0;
+
+// In-memory LRU WAV cache (prevents duplicate API calls for repeated plays/edits)
+const ttsMemoryCache = new Map<string, { wavBase64: string; voice: string; modelUsed: string }>();
+
+function cacheTtsResult(
+  key: string,
+  val: { wavBase64: string; voice: string; modelUsed: string }
+) {
+  if (ttsMemoryCache.size >= 120) {
+    const oldestKey = ttsMemoryCache.keys().next().value;
+    if (oldestKey) ttsMemoryCache.delete(oldestKey);
+  }
+  ttsMemoryCache.set(key, val);
+}
+
 function getLanguageName(lang: string): string {
   if (lang === 'bn') return 'Bengali (বাংলা)';
   if (lang === 'hi') return 'Hindi (हिंदी)';
   return 'English';
 }
 
+function getSpeechLocale(lang: string): string {
+  if (lang === 'bn') return 'bn-IN';
+  if (lang === 'hi') return 'hi-IN';
+  return 'en-IN';
+}
+
 function isRetryableError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
+  if (msg.includes('GenerateRequestsPerDay') || msg.includes('requests per day')) {
+    return false;
+  }
   return (
     msg.includes('429') ||
     msg.includes('503') ||
@@ -110,14 +137,14 @@ function formatApiError(err: unknown): { status: number; message: string; code: 
     return {
       status: 429,
       code: 'RESOURCE_EXHAUSTED',
-      message: 'Cloud voice quota is busy. Switching to instant local fallback.',
+      message: 'Gemini voice API quota limit reached (429 RESOURCE_EXHAUSTED). Please retry shortly or check quota.',
     };
   }
   if (raw.includes('503') || raw.includes('UNAVAILABLE') || raw.includes('high demand')) {
     return {
       status: 503,
       code: 'SERVICE_BUSY',
-      message: 'Cloud AI is experiencing brief high demand. Switching to local fallback.',
+      message: 'Gemini AI service is temporarily busy (503 UNAVAILABLE). Please retry.',
     };
   }
   return {
@@ -127,7 +154,7 @@ function formatApiError(err: unknown): { status: number; message: string; code: 
   };
 }
 
-function getVoiceForRole(role: string): 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr' {
+function getVoiceForRole(role: string): 'Charon' | 'Puck' | 'Kore' | 'Fenrir' | 'Orus' | 'Zephyr' {
   switch (role) {
     case 'young_male':
       return 'Puck';
@@ -135,6 +162,8 @@ function getVoiceForRole(role: string): 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 
       return 'Kore';
     case 'elderly':
       return 'Fenrir';
+    case 'villain':
+      return 'Orus';
     case 'kid':
       return 'Zephyr';
     case 'narrator':
@@ -181,8 +210,7 @@ function ensureWavBase64(audioDataBase64: string, mimeType = ''): string {
   return Buffer.concat([header, rawBuf]).toString('base64');
 }
 
-function buildTtsPrompt(
-  text: string,
+function buildTtsStyleDirection(
   role: string,
   emotion: string,
   language: string,
@@ -194,37 +222,55 @@ function buildTtsPrompt(
   if (mode === 'host') {
     const tone =
       emotion === 'laughing'
-        ? 'warm, cheerful, smiling podcast host'
+        ? 'warm, cheerful, joyful, smiling podcast host'
         : emotion === 'crying'
-          ? 'gentle, deeply empathetic documentary presenter'
+          ? 'gentle, sad, deeply empathetic documentary presenter'
           : emotion === 'scared'
-            ? 'hushed, intriguing suspense storyteller'
-            : 'warm, articulate, natural human radio host with natural breathing pauses at commas and periods';
-    return `Read ONLY the following ${langLabel} text aloud clearly in a clean studio recording style as a ${tone}. Do not read instructions aloud.\n\nText: ${text}`;
+            ? 'hushed, fearful, intriguing suspense storyteller'
+            : emotion === 'angry'
+              ? 'intense, fiery, emphatic broadcast commentator'
+              : emotion === 'whisper' || emotion === 'shy'
+                ? 'soft, intimate, hushed studio whisper tone'
+                : 'warm, articulate, natural human radio host with breathing pauses at punctuation';
+    return `Clean studio recording in ${langLabel} spoken as a ${tone}`;
   }
 
   const roleDescriptions: Record<string, string> = {
     narrator: 'warm, expressive Indian radio drama narrator',
     kid: 'bright, innocent, playful young child',
     young_male: 'clear, warm, conversational young Indian man',
-    young_female: 'soft, expressive, natural young Indian woman',
-    elderly: 'deep, calm, wise grandfather/grandmother with slightly slower measured cadence',
+    young_female: 'soft, expressive, natural Indian woman',
+    elderly: 'deep, calm, wise old man grandfather with measured cadence',
+    villain: 'menacing, gritty, intimidating villain antagonist',
   };
 
   const emotionDirections: Record<string, string> = {
     calm: 'calm, steady, conversational tone with natural breathing pauses',
-    crying: 'crying, heartbroken, trembling voice with gentle emotional pauses',
-    laughing: 'joyful, laughing, bright cheerful delivery with natural warmth',
+    crying: 'sad, heartbroken, crying, trembling voice with emotional pauses',
+    laughing: 'laughing, joyful, bright cheerful delivery with natural warmth',
     angry: 'angry, heated, sharp, assertive quarrel tone',
-    shy: 'soft, hesitant, blushing, quiet shy tone',
-    scared: 'scared, trembling, breathless, suspenseful tone',
+    shy: 'soft, hesitant, quiet shy whisper',
+    whisper: 'low, hushed, secret breathy whisper close to the microphone',
+    scared: 'fearful, scared, trembling, breathless suspense tone',
   };
 
   const persona = roleDescriptions[role] || roleDescriptions.narrator;
   const mood = emotionDirections[emotion] || emotionDirections.calm;
   const nameHint = speakerName ? ` (${speakerName})` : '';
 
-  return `Perform ONLY the spoken line below in ${langLabel} as a ${persona}${nameHint} with a ${mood}. Keep crisp studio clarity with natural breathing pauses at punctuation. Do not read character names or directions aloud.\n\nLine: ${text}`;
+  return `${langLabel} performance as a ${persona}${nameHint} in a ${mood}, crisp studio clarity, natural breathing pauses`;
+}
+
+function buildTtsPrompt(
+  text: string,
+  role: string,
+  emotion: string,
+  language: string,
+  mode: string,
+  speakerName?: string
+): string {
+  const style = buildTtsStyleDirection(role, emotion, language, mode, speakerName);
+  return `Speak ONLY the exact text below with this vocal style: ${style}. Do NOT read instructions or character names aloud.\n\nText: ${text}`;
 }
 
 async function createServer() {
@@ -362,15 +408,15 @@ Rules:
 - Set top-level "storyAmbience" to one of: "rain", "night", "water", "storm", "wind", "dramatic_bg" (default "dramatic_bg").
 - Every line MUST use role "narrator" and speakerName "Studio Host".
 - Split into natural 1-3 sentence segments for human breathing pauses.
-- Pick emotion ("calm", "laughing", "crying", "scared", "angry", "shy") matching the tone.
+- Pick emotion ("calm", "laughing", "crying", "scared", "angry", "whisper") matching the tone.
 - Set per-line one-shot "sfx" to "none" unless a specific cue ("door", "thunder", "footsteps", "laugh_sfx", "cry_sfx", "water_splash") occurs.
 - Keep any profanity/abusive words as-is so our censor engine beeps them.`
           : `You are a Radio Drama Director at JIT Radio Drama & AI Voice Studio.
 Convert the story into an expressive multi-character radio drama script in ${langLabel} (keep original language if already in ${langLabel}, or translate naturally).
 Rules:
 - Set top-level "storyAmbience" matching the story's main setting from ONLY: "rain", "night", "water", "storm", "wind", "dramatic_bg" (default to "dramatic_bg" if no weather or outdoor setting is mentioned).
-- Identify speakers consistently. Use roles ONLY from: "narrator", "kid", "young_male", "young_female", "elderly".
-- Assign exact emotion ONLY from: "calm", "crying", "laughing", "angry", "shy", "scared".
+- Identify speakers consistently. Use roles ONLY from: "narrator", "young_male", "young_female", "elderly", "villain", "kid".
+- Assign exact emotion ONLY from: "calm", "angry", "laughing", "scared", "crying", "whisper".
 - Assign per-line one-shot action "sfx" ONLY from: "none", "door", "thunder", "footsteps", "laugh_sfx", "cry_sfx", "water_splash" whenever that exact action happens in the line.
 - Set sfxTiming to "before", "during", or "after".
 - Do NOT include speaker names inside the dialogue "text" field.`;
@@ -402,11 +448,11 @@ Rules:
                         speakerName: { type: Type.STRING },
                         role: {
                           type: Type.STRING,
-                          enum: ['narrator', 'kid', 'young_male', 'young_female', 'elderly'],
+                          enum: ['narrator', 'young_male', 'young_female', 'elderly', 'villain', 'kid'],
                         },
                         emotion: {
                           type: Type.STRING,
-                          enum: ['calm', 'crying', 'laughing', 'angry', 'shy', 'scared'],
+                          enum: ['calm', 'angry', 'laughing', 'scared', 'crying', 'whisper', 'shy'],
                         },
                         text: { type: Type.STRING },
                         sfx: {
@@ -479,7 +525,91 @@ Rules:
     }
   });
 
-  // 4. Expressive Human Voice TTS (gemini-2.5-flash-preview-tts -> gemini-3.8-flash-lite-tts fallback)
+  async function synthesizeViaGeminiLive(
+    text: string,
+    voice: string,
+    styleDirection: string,
+    langName: string
+  ): Promise<string> {
+    const chunks: Buffer[] = [];
+    let resolved = false;
+    let resolveTurn!: () => void;
+    let rejectTurn!: (err: unknown) => void;
+    const turnPromise = new Promise<void>((res, rej) => {
+      resolveTurn = res;
+      rejectTurn = rej;
+    });
+
+    const session = await audioAi.live.connect({
+      model: 'gemini-4-live',
+      config: {
+        responseModalities: [Modality.AUDIO],
+        speechConfig: {
+          voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
+        },
+        systemInstruction: `You are a voice actor. Speak ONLY the exact ${langName} text provided by the user verbatim in this style: ${styleDirection}. Do not add greetings, explanations, or extra words.`,
+      },
+      callbacks: {
+        onmessage: (msg) => {
+          for (const part of msg.serverContent?.modelTurn?.parts ?? []) {
+            if (part.inlineData?.data) {
+              chunks.push(Buffer.from(part.inlineData.data, 'base64'));
+            }
+          }
+          if (msg.serverContent?.turnComplete && !resolved) {
+            resolved = true;
+            resolveTurn();
+          }
+        },
+        onerror: (err) => {
+          if (!resolved) {
+            resolved = true;
+            rejectTurn(err);
+          }
+        },
+        onclose: () => {
+          if (!resolved) {
+            resolved = true;
+            if (chunks.length > 0) {
+              resolveTurn();
+            } else {
+              rejectTurn(new Error('Gemini Live audio session closed before returning audio.'));
+            }
+          }
+        },
+      },
+    });
+
+    try {
+      session.sendClientContent({
+        turns: [{ role: 'user', parts: [{ text }] }],
+        turnComplete: true,
+      });
+      await Promise.race([
+        turnPromise,
+        new Promise<never>((_, rej) =>
+          setTimeout(() => rej(new Error('Gemini Live TTS timed out')), 22000)
+        ),
+      ]);
+    } finally {
+      try {
+        session.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+
+    let pcm = Buffer.concat(chunks);
+    if (pcm.length % 2 === 1) {
+      pcm = pcm.subarray(0, pcm.length - 1);
+    }
+    if (pcm.length < 32) {
+      throw new Error('Gemini Live audio returned empty PCM payload.');
+    }
+    return ensureWavBase64(pcm.toString('base64'), 'audio/L16;rate=24000');
+  }
+
+  // 4. Expressive Human Voice TTS (cache -> gemini-3.8-flash-lite-tts -> gemini-2.5-flash-preview-tts -> gemini-4-live)
   app.post('/api/tts', async (req, res) => {
     try {
       if (!process.env.GEMINI_API_KEY) {
@@ -498,73 +628,135 @@ Rules:
       const safeLang = ALLOWED_LANGUAGES.has(language) ? language : 'en';
       const safeMode = mode === 'host' ? 'host' : 'drama';
       const voice = getVoiceForRole(safeRole);
-      const ttsPrompt = buildTtsPrompt(text.trim(), safeRole, safeEmotion, safeLang, safeMode, speakerName);
+      const trimmedText = text.trim();
+
+      const cacheKey = `${safeLang}::${safeMode}::${safeRole}::${safeEmotion}::${trimmedText}`;
+      const cached = ttsMemoryCache.get(cacheKey);
+      if (cached) {
+        return res.json({
+          wavBase64: cached.wavBase64,
+          mimeType: 'audio/wav',
+          voice: cached.voice,
+          modelUsed: cached.modelUsed,
+        });
+      }
+
+      const styleDirection = buildTtsStyleDirection(safeRole, safeEmotion, safeLang, safeMode, speakerName);
+      const ttsPrompt = buildTtsPrompt(trimmedText, safeRole, safeEmotion, safeLang, safeMode, speakerName);
 
       let wavBase64: string | null = null;
+      let modelUsed = 'gemini-3.8-flash-lite-tts';
+      let lastError: unknown = null;
 
-      try {
-        const ttsResult = await withFastRetry(async () => {
-          const response = await ai.models.generateContent({
-            model: 'gemini-2.5-flash-preview-tts',
-            contents: [{ parts: [{ text: ttsPrompt }] }],
-            config: {
-              responseModalities: ['AUDIO'],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName: voice },
-                },
-              },
-            },
-          });
-          const inlineData = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-          if (!inlineData?.data) {
-            throw new Error('Empty audio payload from gemini-2.5-flash-preview-tts');
-          }
-          return ensureWavBase64(inlineData.data, inlineData.mimeType || 'audio/L16;rate=24000');
-        }, 2);
-        wavBase64 = ttsResult;
-      } catch {
-        const fallbackModel = safeMode === 'host' ? 'gemini-3.8-flash-lite-tts' : 'gemini-3.8-flash-tts';
-        const interaction = await withFastRetry(
-          () =>
+      // Tier 1: gemini-3.8-flash-lite-tts (unless in 429 cooldown; 6.5s timeout avoids 32s quota stalls)
+      if (Date.now() >= liteTtsCooldownUntil) {
+        try {
+          const interaction = await Promise.race([
             audioAi.interactions.create({
-              model: fallbackModel,
+              model: 'gemini-3.8-flash-lite-tts',
               input: [
                 {
                   type: 'text',
-                  text: text.trim(),
+                  text: trimmedText,
                   annotations: [
                     {
                       type: 'speech_metadata',
-                      style: `Speak naturally in ${getLanguageName(safeLang)} with ${safeEmotion} emotion as ${safeRole}.`,
+                      style: styleDirection,
                     },
                   ],
                 },
               ],
               response_format: { type: 'audio' },
               generation_config: {
-                speech_config: [{ voice }],
+                speech_config: [
+                  {
+                    language: getSpeechLocale(safeLang),
+                    voice,
+                  },
+                ],
               },
               store: false,
             }),
-          2
-        );
-        if (interaction.output_audio?.data) {
+            new Promise<never>((_, rej) =>
+              setTimeout(() => rej(new Error('429 RESOURCE_EXHAUSTED timeout')), 6500)
+            ),
+          ]);
+
+          if (!interaction.output_audio?.data) {
+            throw new Error('Empty audio payload from gemini-3.8-flash-lite-tts');
+          }
           wavBase64 = ensureWavBase64(
             interaction.output_audio.data,
             interaction.output_audio.mime_type || 'audio/wav'
           );
+        } catch (err) {
+          lastError = err;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('timeout')) {
+            liteTtsCooldownUntil = Date.now() + 10 * 60 * 1000;
+          }
+        }
+      }
+
+      // Tier 2: gemini-2.5-flash-preview-tts (unless in 429 cooldown)
+      if (!wavBase64 && Date.now() >= previewTtsCooldownUntil) {
+        try {
+          const response = await Promise.race([
+            ai.models.generateContent({
+              model: 'gemini-2.5-flash-preview-tts',
+              contents: [{ parts: [{ text: ttsPrompt }] }],
+              config: {
+                responseModalities: ['AUDIO'],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName: voice },
+                  },
+                },
+              },
+            }),
+            new Promise<never>((_, rej) =>
+              setTimeout(() => rej(new Error('429 RESOURCE_EXHAUSTED timeout')), 6500)
+            ),
+          ]);
+          const inlineData = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+          if (!inlineData?.data) {
+            throw new Error('Empty audio payload from gemini-2.5-flash-preview-tts');
+          }
+          wavBase64 = ensureWavBase64(inlineData.data, inlineData.mimeType || 'audio/L16;rate=24000');
+          modelUsed = 'gemini-2.5-flash-preview-tts';
+        } catch (err) {
+          lastError = err;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('timeout')) {
+            previewTtsCooldownUntil = Date.now() + 10 * 60 * 1000;
+          }
+        }
+      }
+
+      // Tier 3: gemini-4-live (Live API audio synthesis — bypasses 10-RPD TTS REST free-tier cap)
+      if (!wavBase64) {
+        try {
+          wavBase64 = await withFastRetry(
+            () => synthesizeViaGeminiLive(trimmedText, voice, styleDirection, getLanguageName(safeLang)),
+            2
+          );
+          modelUsed = 'gemini-4-live';
+        } catch (liveErr) {
+          lastError = liveErr;
         }
       }
 
       if (!wavBase64) {
-        return res.status(502).json({ error: 'Cloud TTS unavailable. Falling back to local voice.' });
+        throw lastError || new Error('Gemini speech synthesis returned empty audio.');
       }
+
+      cacheTtsResult(cacheKey, { wavBase64, voice, modelUsed });
 
       return res.json({
         wavBase64,
         mimeType: 'audio/wav',
         voice,
+        modelUsed,
       });
     } catch (err) {
       const formatted = formatApiError(err);

@@ -415,26 +415,71 @@ export async function renderBandLimitedSfxBuffer(
     bp.connect(g);
     g.connect(masterLowpass);
     src.start(0);
-  } else if (sfx === 'laugh_sfx' || sfx === 'cry_sfx') {
-    const noiseBuf = createPinkBrownNoiseBuffer(ctx, dur, 0.5, 808);
-    const src = ctx.createBufferSource();
-    src.buffer = noiseBuf;
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(sfx === 'laugh_sfx' ? 540 : 360, 0);
-    bp.Q.setValueAtTime(2.4, 0);
+  } else if (sfx === 'laugh_sfx') {
+    // Rhythmic expressive vocal chuckles ("ha-ha-ha-ha") with warm formant filter <= 4kHz
+    const pulseOsc = ctx.createOscillator();
+    pulseOsc.type = 'sawtooth';
+    const breathNoise = createPinkBrownNoiseBuffer(ctx, dur, 0.4, 808);
+    const breathSrc = ctx.createBufferSource();
+    breathSrc.buffer = breathNoise;
 
-    const cadenceGain = ctx.createGain();
-    cadenceGain.gain.setValueAtTime(0.001, 0);
-    const step = sfx === 'laugh_sfx' ? 0.22 : 0.52;
-    for (let t = 0.08; t < dur - 0.25; t += step) {
-      cadenceGain.gain.linearRampToValueAtTime(0.85, t + step * 0.35);
-      cadenceGain.gain.linearRampToValueAtTime(0.06, t + step * 0.85);
-    }
-    src.connect(bp);
-    bp.connect(cadenceGain);
-    cadenceGain.connect(masterLowpass);
-    src.start(0);
+    const formant = ctx.createBiquadFilter();
+    formant.type = 'bandpass';
+    formant.frequency.setValueAtTime(680, 0);
+    formant.Q.setValueAtTime(3.2, 0);
+
+    const pulseGain = ctx.createGain();
+    pulseGain.gain.setValueAtTime(0.001, 0);
+
+    const bursts = [0.06, 0.30, 0.54, 0.78, 1.04, 1.32];
+    bursts.forEach((t, idx) => {
+      const pitch = Math.max(150, 290 - idx * 14);
+      pulseOsc.frequency.setValueAtTime(pitch, t);
+      pulseOsc.frequency.exponentialRampToValueAtTime(pitch * 0.82, t + 0.16);
+      pulseGain.gain.setValueAtTime(0.001, t);
+      pulseGain.gain.linearRampToValueAtTime(0.75, t + 0.04);
+      pulseGain.gain.exponentialRampToValueAtTime(0.01, t + 0.19);
+    });
+
+    pulseOsc.connect(formant);
+    breathSrc.connect(formant);
+    formant.connect(pulseGain);
+    pulseGain.connect(masterLowpass);
+    pulseOsc.start(0);
+    pulseOsc.stop(dur - 0.02);
+    breathSrc.start(0);
+  } else if (sfx === 'cry_sfx') {
+    // Expressive trembling sobs with descending pitch contour & breathy sighs
+    const sobOsc = ctx.createOscillator();
+    sobOsc.type = 'triangle';
+    const breathNoise = createPinkBrownNoiseBuffer(ctx, dur, 0.55, 909);
+    const breathSrc = ctx.createBufferSource();
+    breathSrc.buffer = breathNoise;
+
+    const formant = ctx.createBiquadFilter();
+    formant.type = 'bandpass';
+    formant.frequency.setValueAtTime(420, 0);
+    formant.Q.setValueAtTime(2.6, 0);
+
+    const sobGain = ctx.createGain();
+    sobGain.gain.setValueAtTime(0.001, 0);
+
+    const sobs = [0.08, 0.65, 1.25];
+    sobs.forEach((t) => {
+      sobOsc.frequency.setValueAtTime(310, t);
+      sobOsc.frequency.exponentialRampToValueAtTime(195, t + 0.44);
+      sobGain.gain.setValueAtTime(0.001, t);
+      sobGain.gain.linearRampToValueAtTime(0.65, t + 0.12);
+      sobGain.gain.exponentialRampToValueAtTime(0.015, t + 0.48);
+    });
+
+    sobOsc.connect(formant);
+    breathSrc.connect(formant);
+    formant.connect(sobGain);
+    sobGain.connect(masterLowpass);
+    sobOsc.start(0);
+    sobOsc.stop(dur - 0.02);
+    breathSrc.start(0);
   }
 
   return ctx.startRendering();

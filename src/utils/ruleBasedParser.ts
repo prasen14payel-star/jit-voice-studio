@@ -56,6 +56,9 @@ function inferOneShotSfxFromText(text: string): { sfx: SfxType; timing: SfxTimin
 
 function inferEmotionFromText(context: string): EmotionType {
   const t = context.toLowerCase();
+  if (/(whisper|hush|murmur|ফিসফিস|চুপিসারে|ফিসফিসিয়ে|फुसफुसा|धीरे से)/i.test(t)) {
+    return 'whisper';
+  }
   if (/(cry|sob|weep|tear|sad|কাঁদ|কান্না|রোতে|रोते|रो |आंसू|दुखी)/i.test(t)) {
     return 'crying';
   }
@@ -65,7 +68,7 @@ function inferEmotionFromText(context: string): EmotionType {
   if (/(angry|furious|shout|yell|rage|quarrel|রাগ|রেগে|চিৎকার|চেঁচ|गुस्स|चिल्ला)/i.test(t)) {
     return 'angry';
   }
-  if (/(scared|fear|nervous|trembl|whisper|terrified|ভয়|ভয়|কাঁপ|डर|घबरा|सहम)/i.test(t)) {
+  if (/(scared|fear|nervous|trembl|terrified|ভয়|ভয়|কাঁপ|डर|घबरा|सहम)/i.test(t)) {
     return 'scared';
   }
   if (/(shy|blush|softly|hesitat|লাজুক|লজ্জা|আস্তে|शर्मा|झिझक)/i.test(t)) {
@@ -76,10 +79,13 @@ function inferEmotionFromText(context: string): EmotionType {
 
 function inferRoleFromContext(context: string): { role: CharacterRole; speakerName: string } {
   const t = context.toLowerCase();
+  if (/(villain|thief|bandit|monster|devil|evil|ভিলেন|খলনায়ক|দুষ্ট|ডাকাত|রাক্ষস|गुंडा|राक्षस|खलनायक|डाकू)/i.test(t)) {
+    return { role: 'villain', speakerName: 'Villain' };
+  }
   if (/(grandpa|grandma|grandfather|grandmother|elder|old man|old woman|দাদু|ঠাকুরমা|দিদা|দাদাভাই|বয়স্ক|दादी|दादा|नाना|नानी|बूढ़)/i.test(t)) {
     return {
       role: 'elderly',
-      speakerName: /দাদু|दादा|grandpa/i.test(t) ? 'Grandpa' : /দাदी|ঠাকুরমা|grandma/i.test(t) ? 'Grandma' : 'Elder',
+      speakerName: /দাদু|दादा|grandpa/i.test(t) ? 'Old Man' : /দাदी|ঠাকুরমা|grandma/i.test(t) ? 'Grandma' : 'Old Man',
     };
   }
   if (/(little|child|kid|baby|ছোট্ট|খোকা|খুকু|বাচ্চা|নन्ही|नन्हे|बच्चा|বिटिया|बिटिया)/i.test(t)) {

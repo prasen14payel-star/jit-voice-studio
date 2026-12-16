@@ -4,18 +4,20 @@ export type ReadingMode = 'host' | 'drama';
 
 export type CharacterRole =
   | 'narrator'
-  | 'kid'
   | 'young_male'
   | 'young_female'
-  | 'elderly';
+  | 'elderly'
+  | 'villain'
+  | 'kid';
 
 export type EmotionType =
   | 'calm'
-  | 'crying'
-  | 'laughing'
   | 'angry'
-  | 'shy'
-  | 'scared';
+  | 'laughing'
+  | 'scared'
+  | 'crying'
+  | 'whisper'
+  | 'shy';
 
 export type StoryAmbienceType =
   | 'rain'
@@ -68,14 +70,14 @@ export interface PreRenderedSegment {
   lineId: string;
   kind: 'speech' | 'beep';
   buffer: AudioBuffer | null;
-  fallbackText?: string;
 }
 
 export interface PreRenderedLine {
   lineId: string;
   segments: PreRenderedSegment[];
   sfxBuffer: AudioBuffer | null;
-  source: 'studio-buffer' | 'webspeech-fallback';
+  source: 'studio-buffer' | 'error';
+  errorReason?: string;
   cacheKey: string;
 }
 

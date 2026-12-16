@@ -56,18 +56,19 @@ interface ScriptTimelinePanelProps {
 const ROLE_OPTIONS: Array<{ value: CharacterRole; label: string }> = [
   { value: 'narrator', label: 'Narrator' },
   { value: 'young_male', label: 'Young Male' },
-  { value: 'young_female', label: 'Young Female' },
+  { value: 'young_female', label: 'Female' },
+  { value: 'elderly', label: 'Old Man' },
+  { value: 'villain', label: 'Villain' },
   { value: 'kid', label: 'Child' },
-  { value: 'elderly', label: 'Elderly' },
 ];
 
 const EMOTION_OPTIONS: Array<{ value: EmotionType; label: string }> = [
   { value: 'calm', label: 'Calm' },
-  { value: 'laughing', label: 'Laughing / Joyful' },
-  { value: 'crying', label: 'Crying / Sad' },
   { value: 'angry', label: 'Angry / Quarrel' },
-  { value: 'shy', label: 'Shy / Blushing' },
-  { value: 'scared', label: 'Scared / Suspense' },
+  { value: 'laughing', label: 'Laughing / Joyful' },
+  { value: 'scared', label: 'Fear' },
+  { value: 'crying', label: 'Sad' },
+  { value: 'whisper', label: 'Whisper' },
 ];
 
 const SFX_BADGES: Array<{ value: SfxType; label: string }> = [
@@ -134,9 +135,6 @@ export function ScriptTimelinePanel({
   const readyBufferCount = script
     ? script.lines.filter((l) => preRenderedMap[l.id]?.source === 'studio-buffer').length
     : 0;
-  const allBuffersPrepared = Boolean(
-    hasLines && !isPreBuffering && script!.lines.every((l) => Boolean(preRenderedMap[l.id]))
-  );
   const sfxCueCount = script ? script.lines.filter((l) => l.sfx !== 'none').length : 0;
   const censoredTotal = script
     ? script.lines.reduce((acc, l) => acc + (censorProfanity(l.text).censoredCount || 0), 0)
@@ -169,7 +167,7 @@ export function ScriptTimelinePanel({
           <button
             id="audio-export"
             type="button"
-            disabled={!allBuffersPrepared || exportProgress !== null || readyBufferCount === 0}
+            disabled={!hasLines || isPreBuffering || exportProgress !== null || readyBufferCount === 0}
             onClick={onDownloadMp3}
             className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0 dark:bg-blue-600 dark:hover:bg-blue-700"
           >
@@ -339,7 +337,7 @@ export function ScriptTimelinePanel({
             ) : (
               <button
                 type="button"
-                disabled={!allBuffersPrepared}
+                disabled={isPreBuffering || readyBufferCount === 0}
                 onClick={() => onPlayFrom(0)}
                 className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0"
               >
@@ -475,7 +473,7 @@ export function ScriptTimelinePanel({
                       </select>
 
                       <select
-                        value={line.emotion}
+                        value={line.emotion === 'shy' ? 'whisper' : line.emotion}
                         onChange={(e) => onUpdateLine(line.id, { emotion: e.target.value as EmotionType })}
                         aria-label={`Emotion for line ${index + 1}`}
                         className="rounded border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
@@ -549,19 +547,21 @@ export function ScriptTimelinePanel({
 
                   {/* Line Footer */}
                   <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-2 text-slate-500 dark:text-slate-400">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                       {censor.hasProfanity ? (
                         <span className="font-medium text-amber-600 dark:text-amber-400">
                           Censored preview: &ldquo;{censor.maskedText}&rdquo; (1000Hz Beep)
                         </span>
-                      ) : (
-                        <span>
-                          {pre?.source === 'studio-buffer'
-                            ? '44.1kHz Studio Buffer Ready'
-                            : pre?.source === 'webspeech-fallback'
-                              ? 'Indian Web Speech Fallback'
-                              : 'Pending Pre-Buffer'}
+                      ) : pre?.source === 'studio-buffer' ? (
+                        <span className="text-emerald-700 dark:text-emerald-400">
+                          44.1kHz Gemini AI Studio Audio Ready
                         </span>
+                      ) : pre?.source === 'error' ? (
+                        <span className="font-medium text-red-600 dark:text-red-400">
+                          Voice Error: {pre.errorReason || 'Synthesis failed — click Re-voice'}
+                        </span>
+                      ) : (
+                        <span>Pending Pre-Buffer</span>
                       )}
                     </div>
 
@@ -578,7 +578,7 @@ export function ScriptTimelinePanel({
 
                       <button
                         type="button"
-                        disabled={!allBuffersPrepared}
+                        disabled={isPreBuffering || pre?.source !== 'studio-buffer'}
                         onClick={() => onPlayFrom(index)}
                         className="inline-flex min-h-[30px] items-center gap-1 rounded bg-slate-900 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-45 whitespace-nowrap shrink-0 dark:bg-blue-600 dark:hover:bg-blue-700"
                       >
