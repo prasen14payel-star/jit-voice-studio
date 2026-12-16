@@ -125,16 +125,15 @@ export function createSilentCadenceBuffer(
 }
 
 /**
- * Decodes a base64 WAV, applies role-specific vocal persona DSP (rate/detune/EQ),
+ * Decodes a raw WAV/MP3 ArrayBuffer, applies role-specific vocal persona DSP (rate/detune/EQ),
  * resamples cleanly to 44100Hz Stereo via OfflineAudioContext, peak-normalizes speech to -1dB (0.891),
  * and pads 350ms of pure silence at the end so words never clip.
  */
-export async function processSpeechWavToStudioBuffer(
+export async function processSpeechArrayBufferToStudioBuffer(
   decodeCtx: BaseAudioContext,
-  wavBase64: string,
+  rawArrayBuffer: ArrayBuffer,
   role: CharacterRole = 'narrator'
 ): Promise<AudioBuffer> {
-  const rawArrayBuffer = base64ToArrayBuffer(wavBase64);
   const decoded = await decodeCtx.decodeAudioData(rawArrayBuffer.slice(0));
 
   const dsp = getRoleVoiceDsp(role);
@@ -223,4 +222,13 @@ export async function processSpeechWavToStudioBuffer(
   }
 
   return padded;
+}
+
+export async function processSpeechWavToStudioBuffer(
+  decodeCtx: BaseAudioContext,
+  wavBase64: string,
+  role: CharacterRole = 'narrator'
+): Promise<AudioBuffer> {
+  const rawArrayBuffer = base64ToArrayBuffer(wavBase64);
+  return processSpeechArrayBufferToStudioBuffer(decodeCtx, rawArrayBuffer, role);
 }

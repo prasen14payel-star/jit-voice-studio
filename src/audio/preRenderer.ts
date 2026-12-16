@@ -4,7 +4,11 @@ import {
   renderCensorBeepBuffer,
   renderContinuousAmbienceBuffer,
 } from './sfxEngine';
-import { createSilentCadenceBuffer, processSpeechWavToStudioBuffer } from './voiceProcessor';
+import {
+  createSilentCadenceBuffer,
+  processSpeechArrayBufferToStudioBuffer,
+  processSpeechWavToStudioBuffer,
+} from './voiceProcessor';
 import type {
   OutputLanguage,
   PreRenderedLine,
@@ -57,23 +61,30 @@ async function requestTtsOnce(
   language: OutputLanguage,
   mode: ReadingMode
 ): Promise<string> {
-  const res = await fetch('/api/tts', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      text,
-      role: line.role,
-      emotion: line.emotion,
-      language,
-      mode,
-      speakerName: line.speakerName,
-    }),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data.wavBase64) {
-    throw new Error(data.error || `Gemini TTS failed with status ${res.status}`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8500);
+  try {
+    const res = await fetch('/api/tts', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text,
+        role: line.role,
+        emotion: line.emotion,
+        language,
+        mode,
+        speakerName: line.speakerName,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.wavBase64) {
+      throw new Error(data.error || `Gemini TTS failed with status ${res.status}`);
+    }
+    return data.wavBase64 as string;
+  } finally {
+    clearTimeout(timer);
   }
-  return data.wavBase64 as string;
 }
 
 async function fetchTtsWavBase64(
@@ -86,16 +97,47 @@ async function fetchTtsWavBase64(
     return await requestTtsOnce(text, line, language, mode);
   } catch (firstErr) {
     const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-    if (firstMsg.includes('404') || firstMsg.includes('403') || firstMsg.includes('API key is invalid')) {
+    if (
+      firstMsg.includes('404') ||
+      firstMsg.includes('403') ||
+      firstMsg.includes('429') ||
+      firstMsg.includes('API key is invalid') ||
+      firstErr instanceof DOMException
+    ) {
       return null;
     }
     try {
-      await new Promise((r) => setTimeout(r, 350));
+      await new Promise((r) => setTimeout(r, 250));
       return await requestTtsOnce(text, line, language, mode);
     } catch {
       return null;
     }
   }
+}
+
+async function fetchFallbackAudioBuffer(
+  text: string,
+  language: OutputLanguage
+): Promise<ArrayBuffer | null> {
+  const url = `/api/tts-fallback?lang=${encodeURIComponent(language)}&text=${encodeURIComponent(text)}`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7500);
+    try {
+      const res = await fetch(url, { signal: controller.signal });
+      if (res.ok) {
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength >= 64) {
+          return buf;
+        }
+      }
+    } catch {
+      // retry once cleanly
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
 }
 
 export async function preRenderSingleLine(
@@ -146,7 +188,27 @@ export async function preRenderSingleLine(
           });
           continue;
         } catch {
-          // Fall through silently to browser-tts cadence buffer if decode fails
+          // Fall through to /api/tts-fallback cloud MP3 stream if decode fails
+        }
+      }
+
+      const fallbackRaw = await fetchFallbackAudioBuffer(trimmed, language);
+      if (fallbackRaw) {
+        try {
+          const processedFallback = await processSpeechArrayBufferToStudioBuffer(
+            decodeCtx,
+            fallbackRaw,
+            line.role
+          );
+          segments.push({
+            lineId: line.id,
+            kind: 'speech',
+            buffer: processedFallback,
+            spokenText: trimmed,
+          });
+          continue;
+        } catch {
+          // Fall through to browser-tts cadence buffer only if completely offline/undecodable
         }
       }
 

@@ -2,13 +2,13 @@ import type { AmbienceSelection, SfxType, StoryAmbienceType } from '../types/stu
 import { getCachedAmbienceBuffer } from './preRenderer';
 import { getSfxGainProfile } from './sfxEngine';
 
-export const AMBIENCE_SPEAKING_GAIN = 0.11;
-export const AMBIENCE_PAUSE_GAIN = 0.20;
+export const AMBIENCE_SPEAKING_GAIN = 0.14;
+export const AMBIENCE_PAUSE_GAIN = 0.22;
 export const ONE_SHOT_SFX_GAIN = 0.45;
 
 /**
  * Persistent Dual-Layer Audio Manager:
- * - Layer A: Continuous Story Ambience Bed looping seamlessly across ALL lines with smooth voice ducking (0.11 speaking / 0.20 pauses).
+ * - Layer A: Continuous Story Ambience Bed looping seamlessly across ALL lines with smooth voice ducking (0.14 speaking / 0.22 pauses).
  * - Layer B: One-Shot Action Foley SFX played at exact dialogue cues (gain: 0.45 for [SFX: ...] cues, 0.42 for door).
  */
 export class BackgroundAudioEngine {

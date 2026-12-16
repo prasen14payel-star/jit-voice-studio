@@ -167,18 +167,17 @@ export function formatApiError(err: unknown): { status: number; message: string;
 
 export function getVoiceForRole(
   role: string
-): 'Leda' | 'Fenrir' | 'Aoede' | 'Charon' | 'Gacrux' | 'Zephyr' | 'Orus' {
+): 'Puck' | 'Fenrir' | 'Aoede' | 'Charon' | 'Zephyr' | 'Orus' {
   switch (role) {
     case 'kid':
-      return 'Leda';
+      return 'Puck';
     case 'young_male':
       return 'Fenrir';
     case 'young_female':
       return 'Aoede';
     case 'elderly':
-      return 'Charon';
     case 'elderly_female':
-      return 'Gacrux';
+      return 'Charon';
     case 'villain':
       return 'Orus';
     case 'narrator':
@@ -290,12 +289,12 @@ export function buildTtsStyleDirection(
 
 export function getNativePhoneticDirective(language: string): string {
   if (language === 'bn') {
-    return 'Read the following Bengali text aloud in fluent, natural West Bengal Indian Bengali pronunciation with emotional expression. Do not add any intro or extra words:';
+    return 'Speak this Bengali dialogue naturally in fluent Indian Bengali accent with appropriate emotion (do not translate or add extra words): ';
   }
   if (language === 'hi') {
-    return 'Read the following Hindi text aloud in fluent, natural Indian Hindi pronunciation with emotional expression. Do not add any intro or extra words:';
+    return 'Speak this Hindi dialogue naturally in fluent Indian Hindi accent with appropriate emotion (do not translate or add extra words): ';
   }
-  return 'Read the following Indian English text aloud in fluent, natural pronunciation with emotional expression. Do not add any intro or extra words:';
+  return 'Speak this English dialogue naturally with appropriate emotion: ';
 }
 
 export function buildTtsPrompt(
@@ -657,7 +656,8 @@ async function synthesizeViaGeminiLive(
   text: string,
   voice: string,
   styleDirection: string,
-  langName: string
+  langName: string,
+  timeoutMs = 5800
 ): Promise<string> {
   const chunks: Buffer[] = [];
   let resolved = false;
@@ -720,7 +720,7 @@ async function synthesizeViaGeminiLive(
     await Promise.race([
       turnPromise,
       new Promise<never>((_, rej) =>
-        setTimeout(() => rej(new Error('Gemini Live TTS timed out')), 22000)
+        setTimeout(() => rej(new Error('Gemini Live TTS timed out')), timeoutMs)
       ),
     ]);
   } finally {
@@ -741,39 +741,81 @@ async function synthesizeViaGeminiLive(
   return ensureWavBase64(pcm.toString('base64'), 'audio/L16;rate=24000');
 }
 
-function splitIntoTtsChunks(text: string, maxLen = 175): string[] {
-  const words = text.trim().split(/\s+/).filter(Boolean);
+function splitIntoTtsChunks(text: string, maxLen = 180): string[] {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return [];
+  if (normalized.length <= maxLen) return [normalized];
+
+  const sentences = normalized
+    .split(/(?<=[।!?.,;:])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
   const chunks: string[] = [];
   let current = '';
-  for (const w of words) {
-    if ((current + ' ' + w).trim().length > maxLen) {
+
+  const pushWordSplit = (segment: string) => {
+    const words = segment.split(/\s+/).filter(Boolean);
+    for (const w of words) {
+      if ((current ? `${current} ${w}` : w).length > maxLen) {
+        if (current) chunks.push(current);
+        if (w.length > maxLen) {
+          for (let i = 0; i < w.length; i += maxLen) {
+            chunks.push(w.slice(i, i + maxLen));
+          }
+          current = '';
+        } else {
+          current = w;
+        }
+      } else {
+        current = current ? `${current} ${w}` : w;
+      }
+    }
+  };
+
+  for (const s of sentences) {
+    if (s.length > maxLen) {
+      if (current) {
+        chunks.push(current);
+        current = '';
+      }
+      pushWordSplit(s);
+    } else if ((current ? `${current} ${s}` : s).length > maxLen) {
       if (current) chunks.push(current);
-      current = w.length > maxLen ? w.slice(0, maxLen) : w;
+      current = s;
     } else {
-      current = current ? `${current} ${w}` : w;
+      current = current ? `${current} ${s}` : s;
     }
   }
   if (current) chunks.push(current);
   return chunks;
 }
 
-async function synthesizeViaNativeStreamProxy(text: string, language: string): Promise<string> {
+async function synthesizeNativeMp3Buffer(text: string, language: string): Promise<Buffer> {
   const tl = language === 'bn' ? 'bn' : language === 'hi' ? 'hi' : 'en-IN';
-  const chunks = splitIntoTtsChunks(text, 175);
+  const chunks = splitIntoTtsChunks(text, 180);
   const mp3Buffers: Buffer[] = [];
 
   for (let i = 0; i < chunks.length; i++) {
     const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(chunks[i])}`;
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-      },
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          Accept: 'audio/mpeg, audio/*;q=0.9, */*;q=0.8',
+        },
+      });
+    } finally {
+      clearTimeout(timer);
+    }
     if (!res.ok) {
       throw new Error(`Native TTS stream returned ${res.status}`);
     }
     let buf = Buffer.from(await res.arrayBuffer());
-    // Strip ID3v2 header on subsequent chunks if present before concatenating MP3 frames
     if (i > 0 && buf.length > 10 && buf.toString('ascii', 0, 3) === 'ID3') {
       const size =
         ((buf[6] & 0x7f) << 21) |
@@ -791,7 +833,39 @@ async function synthesizeViaNativeStreamProxy(text: string, language: string): P
   if (combined.length < 64) {
     throw new Error('Native TTS stream returned empty audio.');
   }
+  return combined;
+}
+
+async function synthesizeViaNativeStreamProxy(text: string, language: string): Promise<string> {
+  const combined = await synthesizeNativeMp3Buffer(text, language);
   return combined.toString('base64');
+}
+
+export async function handleTtsFallbackRequest(params: {
+  lang?: unknown;
+  text?: unknown;
+}): Promise<{ status: number; contentType?: string; buffer?: Buffer; json?: any }> {
+  try {
+    const rawText = typeof params.text === 'string' ? params.text : '';
+    const trimmed = stripSfxTagsServer(rawText);
+    if (!trimmed) {
+      return { status: 400, json: { error: 'Missing text for fallback TTS.' } };
+    }
+    if (trimmed.length > 2500) {
+      return { status: 400, json: { error: 'Text too long for fallback TTS.' } };
+    }
+    const rawLang = typeof params.lang === 'string' ? params.lang.toLowerCase() : 'bn';
+    const safeLang = rawLang.startsWith('hi') ? 'hi' : rawLang.startsWith('en') ? 'en' : 'bn';
+    const audioBuffer = await synthesizeNativeMp3Buffer(trimmed, safeLang);
+    return {
+      status: 200,
+      contentType: 'audio/mpeg',
+      buffer: audioBuffer,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Fallback TTS stream failed.';
+    return { status: 502, json: { error: msg } };
+  }
 }
 
 export async function handleTtsRequest(body: any): Promise<{ status: number; json: any }> {
@@ -856,7 +930,7 @@ export async function handleTtsRequest(body: any): Promise<{ status: number; jso
             store: false,
           }),
           new Promise<never>((_, rej) =>
-            setTimeout(() => rej(new Error('429 RESOURCE_EXHAUSTED timeout')), 6500)
+            setTimeout(() => rej(new Error('429 RESOURCE_EXHAUSTED timeout')), 2400)
           ),
         ]);
 
@@ -870,8 +944,13 @@ export async function handleTtsRequest(body: any): Promise<{ status: number; jso
       } catch (err) {
         lastError = err;
         const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('timeout')) {
-          liteTtsCooldownUntil = Date.now() + 10 * 60 * 1000;
+        if (
+          msg.includes('429') ||
+          msg.includes('404') ||
+          msg.includes('RESOURCE_EXHAUSTED') ||
+          msg.includes('timeout')
+        ) {
+          liteTtsCooldownUntil = Date.now() + 30 * 60 * 1000;
         }
       }
     }
@@ -890,7 +969,7 @@ export async function handleTtsRequest(body: any): Promise<{ status: number; jso
             },
           }),
           new Promise<never>((_, rej) =>
-            setTimeout(() => rej(new Error('429 RESOURCE_EXHAUSTED timeout')), 6500)
+            setTimeout(() => rej(new Error('429 RESOURCE_EXHAUSTED timeout')), 2400)
           ),
         ]);
         const inlineData = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
@@ -902,24 +981,26 @@ export async function handleTtsRequest(body: any): Promise<{ status: number; jso
       } catch (err) {
         lastError = err;
         const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('timeout')) {
-          previewTtsCooldownUntil = Date.now() + 10 * 60 * 1000;
+        if (
+          msg.includes('429') ||
+          msg.includes('404') ||
+          msg.includes('RESOURCE_EXHAUSTED') ||
+          msg.includes('timeout')
+        ) {
+          previewTtsCooldownUntil = Date.now() + 30 * 60 * 1000;
         }
       }
     }
 
     if (clients && !wavBase64) {
       try {
-        wavBase64 = await withFastRetry(
-          () =>
-            synthesizeViaGeminiLive(
-              clients.audioAi,
-              trimmedText,
-              voice,
-              styleDirection,
-              getLanguageName(safeLang)
-            ),
-          2
+        wavBase64 = await synthesizeViaGeminiLive(
+          clients.audioAi,
+          trimmedText,
+          voice,
+          styleDirection,
+          getLanguageName(safeLang),
+          5600
         );
         modelUsed = 'gemini-4-live';
       } catch (liveErr) {
