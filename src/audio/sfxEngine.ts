@@ -2,6 +2,26 @@ import type { SfxType, StoryAmbienceType } from '../types/studio';
 
 export const STUDIO_SAMPLE_RATE = 44100;
 
+function normalizeAudioBuffer(buffer: AudioBuffer, targetPeak: number, maxGain = 12): AudioBuffer {
+  let maxPeak = 0;
+  for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+    const data = buffer.getChannelData(ch);
+    for (let i = 0; i < data.length; i++) {
+      const a = Math.abs(data[i]);
+      if (a > maxPeak) maxPeak = a;
+    }
+  }
+  if (maxPeak < 0.0005) return buffer;
+  const gain = Math.min(maxGain, targetPeak / maxPeak);
+  for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+    const data = buffer.getChannelData(ch);
+    for (let i = 0; i < data.length; i++) {
+      data[i] = Math.max(-0.95, Math.min(0.95, data[i] * gain));
+    }
+  }
+  return buffer;
+}
+
 export function getSfxGainProfile(sfx: SfxType): { baseGain: number; duckedGain: number } {
   switch (sfx) {
     // Layer B: One-Shot Action SFX (gain: 0.35)
@@ -201,54 +221,77 @@ export async function renderContinuousAmbienceBuffer(
     lfo.start(0);
     src.start(0);
   } else if (ambience === 'night') {
-    const breezeBuf = createPinkBrownNoiseBuffer(ctx, dur, 0.85, 606, true);
+    // Eerie night wind + clear rhythmic crickets
+    const breezeBuf = createPinkBrownNoiseBuffer(ctx, dur, 0.72, 606, true);
     const bSrc = ctx.createBufferSource();
     bSrc.buffer = breezeBuf;
-    const bLp = ctx.createBiquadFilter();
-    bLp.type = 'lowpass';
-    bLp.frequency.setValueAtTime(340, 0);
+    const bBp = ctx.createBiquadFilter();
+    bBp.type = 'bandpass';
+    bBp.frequency.setValueAtTime(320, 0);
+    bBp.Q.setValueAtTime(1.4, 0);
+    const windLfo = ctx.createOscillator();
+    windLfo.frequency.setValueAtTime(0.3333, 0);
+    const windDepth = ctx.createGain();
+    windDepth.gain.setValueAtTime(110, 0);
+    windLfo.connect(windDepth);
+    windDepth.connect(bBp.frequency);
     const bGain = ctx.createGain();
-    bGain.gain.setValueAtTime(0.85, 0);
-    bSrc.connect(bLp);
-    bLp.connect(bGain);
+    bGain.gain.setValueAtTime(1.3, 0);
+    bSrc.connect(bBp);
+    bBp.connect(bGain);
     bGain.connect(masterLowpass);
+    windLfo.start(0);
     bSrc.start(0);
 
     const cricketOsc = ctx.createOscillator();
     cricketOsc.type = 'sine';
-    cricketOsc.frequency.setValueAtTime(3500, 0);
+    cricketOsc.frequency.setValueAtTime(3350, 0);
     const cGain = ctx.createGain();
     cGain.gain.setValueAtTime(0, 0);
-    for (let t = 0.2; t < dur - 0.35; t += 1.2) {
+    for (let t = 0.15; t < dur - 0.35; t += 0.95) {
       cGain.gain.setValueAtTime(0.001, t);
-      cGain.gain.linearRampToValueAtTime(0.065, t + 0.05);
-      cGain.gain.linearRampToValueAtTime(0.001, t + 0.12);
-      cGain.gain.linearRampToValueAtTime(0.06, t + 0.17);
-      cGain.gain.linearRampToValueAtTime(0.001, t + 0.25);
+      cGain.gain.linearRampToValueAtTime(0.14, t + 0.04);
+      cGain.gain.linearRampToValueAtTime(0.001, t + 0.10);
+      cGain.gain.linearRampToValueAtTime(0.13, t + 0.15);
+      cGain.gain.linearRampToValueAtTime(0.001, t + 0.23);
     }
     cricketOsc.connect(cGain);
     cGain.connect(masterLowpass);
     cricketOsc.start(0);
   } else {
-    // 'dramatic_bg': Warm cinematic studio underscore (110Hz, 164.8Hz, 220Hz soft drone + gentle breath bed)
+    // 'dramatic_bg': Rich suspense cinematic drone + gentle breathing wind texture
     const padLp = ctx.createBiquadFilter();
     padLp.type = 'lowpass';
-    padLp.frequency.setValueAtTime(520, 0);
+    padLp.frequency.setValueAtTime(620, 0);
     padLp.connect(masterLowpass);
 
-    [110, 164.81, 220].forEach((f, idx) => {
+    [98.0, 146.83, 196.0].forEach((f, idx) => {
       const osc = ctx.createOscillator();
       osc.type = idx === 0 ? 'sine' : 'triangle';
       osc.frequency.setValueAtTime(f, 0);
       const g = ctx.createGain();
-      g.gain.setValueAtTime(idx === 0 ? 0.48 : 0.22, 0);
+      g.gain.setValueAtTime(idx === 0 ? 0.52 : 0.24, 0);
       osc.connect(g);
       g.connect(padLp);
       osc.start(0);
     });
+
+    const breathNoise = createPinkBrownNoiseBuffer(ctx, dur, 0.75, 444, true);
+    const nSrc = ctx.createBufferSource();
+    nSrc.buffer = breathNoise;
+    const nLp = ctx.createBiquadFilter();
+    nLp.type = 'lowpass';
+    nLp.frequency.setValueAtTime(420, 0);
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.65, 0);
+    nSrc.connect(nLp);
+    nLp.connect(nGain);
+    nGain.connect(masterLowpass);
+    nSrc.start(0);
   }
 
-  return ctx.startRendering();
+  const rendered = await ctx.startRendering();
+  return normalizeAudioBuffer(rendered, 0.68, 12);
 }
 
 /**
@@ -482,5 +525,6 @@ export async function renderBandLimitedSfxBuffer(
     breathSrc.start(0);
   }
 
-  return ctx.startRendering();
+  const rendered = await ctx.startRendering();
+  return normalizeAudioBuffer(rendered, 0.88, 12);
 }

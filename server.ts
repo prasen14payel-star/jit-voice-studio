@@ -110,12 +110,18 @@ async function withFastRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<
 
 async function withModelFallback<T>(
   models: string[],
-  runner: (model: string) => Promise<T>
+  runner: (model: string) => Promise<T>,
+  timeoutMs = 8500
 ): Promise<{ result: T; modelUsed: string }> {
   let lastErr: unknown;
   for (const model of models) {
     try {
-      const result = await withFastRetry(() => runner(model), 2);
+      const result = await Promise.race([
+        runner(model),
+        new Promise<never>((_, rej) =>
+          setTimeout(() => rej(new Error(`503 UNAVAILABLE timeout on ${model}`)), timeoutMs)
+        ),
+      ]);
       return { result, modelUsed: model };
     } catch (err) {
       lastErr = err;
@@ -210,6 +216,16 @@ function ensureWavBase64(audioDataBase64: string, mimeType = ''): string {
   return Buffer.concat([header, rawBuf]).toString('base64');
 }
 
+function getStrictLanguageRule(language: string): string {
+  if (language === 'bn') {
+    return 'Speak 100% pure, natural Indian Bengali (কলকাতা/পশ্চিমবঙ্গের স্বাভাবিক বাঙালি উচ্চারণ). Never use a Hindi accent or Hindi pronunciation.';
+  }
+  if (language === 'hi') {
+    return 'Speak 100% pure, natural Indian Hindi (शुद्ध स्वाभाविक भारतीय हिंदी उच्चारण). Never mix Bengali or other regional accents.';
+  }
+  return 'Speak 100% pure, crisp, natural Indian English with neutral articulation. Never mix Hindi or Bengali words or accents.';
+}
+
 function buildTtsStyleDirection(
   role: string,
   emotion: string,
@@ -218,6 +234,7 @@ function buildTtsStyleDirection(
   speakerName?: string
 ): string {
   const langLabel = getLanguageName(language);
+  const langRule = getStrictLanguageRule(language);
 
   if (mode === 'host') {
     const tone =
@@ -232,7 +249,7 @@ function buildTtsStyleDirection(
               : emotion === 'whisper' || emotion === 'shy'
                 ? 'soft, intimate, hushed studio whisper tone'
                 : 'warm, articulate, natural human radio host with breathing pauses at punctuation';
-    return `Clean studio recording in ${langLabel} spoken as a ${tone}`;
+    return `${langRule} Clean studio recording in ${langLabel} spoken as a ${tone}.`;
   }
 
   const roleDescriptions: Record<string, string> = {
@@ -258,7 +275,7 @@ function buildTtsStyleDirection(
   const mood = emotionDirections[emotion] || emotionDirections.calm;
   const nameHint = speakerName ? ` (${speakerName})` : '';
 
-  return `${langLabel} performance as a ${persona}${nameHint} in a ${mood}, crisp studio clarity, natural breathing pauses`;
+  return `${langRule} ${langLabel} performance as a ${persona}${nameHint} in a ${mood}, crisp studio clarity, completing every word fully.`;
 }
 
 function buildTtsPrompt(
@@ -270,7 +287,30 @@ function buildTtsPrompt(
   speakerName?: string
 ): string {
   const style = buildTtsStyleDirection(role, emotion, language, mode, speakerName);
-  return `Speak ONLY the exact text below with this vocal style: ${style}. Do NOT read instructions or character names aloud.\n\nText: ${text}`;
+  return `${style}\nSpeak ONLY the exact text below from the first word to the very last syllable without cutting off or reading instructions aloud.\n\nText: ${text}`;
+}
+
+function enrichContextualSfx(text: string): 'water_splash' | 'footsteps' | 'laugh_sfx' | 'cry_sfx' | 'door' | 'thunder' | 'none' {
+  const t = text.toLowerCase();
+  if (/(pond|water|splash|lake|river|wave|dive|পুকুর|জল|পানি|নদী|ঢেউ|ঝাঁপ|ছলাৎ|नदी|तालाब|पानी|छपाक|लहर)/i.test(t)) {
+    return 'water_splash';
+  }
+  if (/(door|knock|creak|latch|gate|দরজা|কড়া|কড়া|খুল|दरवाजा|खटखट)/i.test(t)) {
+    return 'door';
+  }
+  if (/(footstep|walk|corridor|approach|step|এগিয়ে|হাঁট|পায়ের|পায়ের|কদম|कदम|आहट|चल)/i.test(t)) {
+    return 'footsteps';
+  }
+  if (/(laugh|chuckle|giggle|smil|হাস|হেসে|খিলখিল|हंस|खिलखिला|मुस्कुरा)/i.test(t)) {
+    return 'laugh_sfx';
+  }
+  if (/(cry|sob|scream|shriek|weep|চিৎকার|কাঁদ|কান্না|আর্তনাদ|চেঁচ|रोते|सिसक|चिल्ला)/i.test(t)) {
+    return 'cry_sfx';
+  }
+  if (/(night|dark|storm|thunder|lightning|eerie|horror|ghost|রাত|অন্ধকার|ঝড়|ঝড়|বাজ|বিদ্যুৎ|ভূত|अंधेरा|रात|तूफान|बिजली)/i.test(t)) {
+    return 'thunder';
+  }
+  return 'none';
 }
 
 async function createServer() {
@@ -281,7 +321,7 @@ async function createServer() {
     res.json({ ok: true, hasKey: Boolean(process.env.GEMINI_API_KEY) });
   });
 
-  // 1. OCR endpoint using gemini-2.5-flash -> gemini-2.5-flash-lite
+  // 1. OCR endpoint using gemini-3.5-flash-lite -> gemini-4-hydrogen
   app.post('/api/ocr', async (req, res) => {
     try {
       if (!process.env.GEMINI_API_KEY) {
@@ -305,7 +345,7 @@ async function createServer() {
           : 'Extract all clean story or article text from this image accurately in its original script (Bengali, Hindi, or English). Preserve natural paragraphs and dialogue quotes, omit page numbers or UI chrome, and return ONLY the extracted text.';
 
       const { result } = await withModelFallback(
-        ['gemini-2.5-flash', 'gemini-2.5-flash-lite'],
+        ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
         async (model) => {
           const response = await ai.models.generateContent({
             model,
@@ -318,9 +358,6 @@ async function createServer() {
               },
               { text: promptText },
             ],
-            config: {
-              thinkingConfig: { thinkingBudget: 0 },
-            },
           });
           return (response.text || '').trim();
         }
@@ -336,7 +373,7 @@ async function createServer() {
     }
   });
 
-  // 2. Clean Formatting & Smart Summary using gemini-2.5-flash -> gemini-2.5-flash-lite
+  // 2. Clean Formatting & Smart Summary using gemini-3.5-flash-lite -> gemini-4-hydrogen
   app.post('/api/format', async (req, res) => {
     try {
       if (!process.env.GEMINI_API_KEY) {
@@ -361,14 +398,13 @@ async function createServer() {
           : `You are an expert editorial summarizer. Create a vivid, well-structured summary in ${targetLang} capturing the key plot points, characters, and mood for audio narration. Return ONLY the summary text.`;
 
       const { result } = await withModelFallback(
-        ['gemini-2.5-flash', 'gemini-2.5-flash-lite'],
+        ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
         async (model) => {
           const response = await ai.models.generateContent({
             model,
             contents: text.trim(),
             config: {
               systemInstruction,
-              thinkingConfig: { thinkingBudget: 0 },
             },
           });
           return (response.text || '').trim();
@@ -382,7 +418,7 @@ async function createServer() {
     }
   });
 
-  // 3. Script Generation using gemini-2.5-flash (thinkingBudget: 0) with mandatory Foley SFX tags
+  // 3. Script Generation using gemini-3.5-flash-lite -> gemini-4-hydrogen with mandatory Foley SFX tags
   app.post('/api/script', async (req, res) => {
     try {
       if (!process.env.GEMINI_API_KEY) {
@@ -414,22 +450,21 @@ Rules:
           : `You are a Radio Drama Director at JIT Radio Drama & AI Voice Studio.
 Convert the story into an expressive multi-character radio drama script in ${langLabel} (keep original language if already in ${langLabel}, or translate naturally).
 Rules:
-- Set top-level "storyAmbience" matching the story's main setting from ONLY: "rain", "night", "water", "storm", "wind", "dramatic_bg" (default to "dramatic_bg" if no weather or outdoor setting is mentioned).
+- Set top-level "storyAmbience" matching the story's main setting from ONLY: "rain", "night", "water", "storm", "wind", "dramatic_bg" (default to "dramatic_bg" if no weather or outdoor setting is mentioned, or "night" for night/horror/darkness).
 - Identify speakers consistently. Use roles ONLY from: "narrator", "young_male", "young_female", "elderly", "villain", "kid".
 - Assign exact emotion ONLY from: "calm", "angry", "laughing", "scared", "crying", "whisper".
-- Assign per-line one-shot action "sfx" ONLY from: "none", "door", "thunder", "footsteps", "laugh_sfx", "cry_sfx", "water_splash" whenever that exact action happens in the line.
+- MANDATORY Action SFX Tagging: NEVER leave all lines as "none". Actively assign matching per-line "sfx" from ONLY: "none", "door", "thunder", "footsteps", "laugh_sfx", "cry_sfx", "water_splash" whenever matching story events occur (e.g., "water_splash" for pond/পুকুর/জল/water, "footsteps" for walking/এগিয়ে গিয়ে/steps, "laugh_sfx" for হাসি/laugh, "cry_sfx" for চিৎকার/কান্না/cry/scream, "door" for দরজা/door/knock, "thunder" for রাত/অন্ধকার/ঝড়/night/dark/storm).
 - Set sfxTiming to "before", "during", or "after".
 - Do NOT include speaker names inside the dialogue "text" field.`;
 
       const { result: rawJson } = await withModelFallback(
-        ['gemini-2.5-flash', 'gemini-2.5-flash-lite'],
+        ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
         async (model) => {
           const response = await ai.models.generateContent({
             model,
             contents: `Create a ${targetMode === 'host' ? 'Host Narration' : 'Radio Drama'} JSON script in ${langLabel}:\n\n${text.trim()}`,
             config: {
               systemInstruction,
-              thinkingConfig: { thinkingBudget: 0 },
               responseMimeType: 'application/json',
               responseSchema: {
                 type: Type.OBJECT,
@@ -492,20 +527,36 @@ Rules:
 
       const sanitizedLines = rawLines
         .filter((l: any) => l && typeof l.text === 'string' && l.text.trim().length > 0)
-        .map((l: any, idx: number) => ({
-          id: `line-${idx + 1}-${Date.now()}`,
-          speakerName:
-            targetMode === 'host'
-              ? 'Studio Host'
-              : typeof l.speakerName === 'string' && l.speakerName.trim()
-                ? l.speakerName.trim()
-                : 'Narrator',
-          role: targetMode === 'host' ? 'narrator' : ALLOWED_ROLES.has(l.role) ? l.role : 'narrator',
-          emotion: ALLOWED_EMOTIONS.has(l.emotion) ? l.emotion : 'calm',
-          text: l.text.trim(),
-          sfx: ALLOWED_SFX.has(l.sfx) ? l.sfx : 'none',
-          sfxTiming: l.sfxTiming === 'before' || l.sfxTiming === 'after' ? l.sfxTiming : 'before',
-        }));
+        .map((l: any, idx: number) => {
+          const lineText = l.text.trim();
+          const modelSfx = ALLOWED_SFX.has(l.sfx) ? l.sfx : 'none';
+          const autoSfx = modelSfx === 'none' ? enrichContextualSfx(lineText) : modelSfx;
+          return {
+            id: `line-${idx + 1}-${Date.now()}`,
+            speakerName:
+              targetMode === 'host'
+                ? 'Studio Host'
+                : typeof l.speakerName === 'string' && l.speakerName.trim()
+                  ? l.speakerName.trim()
+                  : 'Narrator',
+            role: targetMode === 'host' ? 'narrator' : ALLOWED_ROLES.has(l.role) ? l.role : 'narrator',
+            emotion: ALLOWED_EMOTIONS.has(l.emotion) ? l.emotion : 'calm',
+            text: lineText,
+            sfx: autoSfx,
+            sfxTiming: l.sfxTiming === 'before' || l.sfxTiming === 'after' ? l.sfxTiming : 'before',
+          };
+        });
+
+      // Guarantee Radio Drama mode never leaves all lines as "none"
+      if (targetMode === 'drama' && sanitizedLines.length > 0 && sanitizedLines.every((l: any) => l.sfx === 'none')) {
+        sanitizedLines[0].sfx =
+          storyAmbience === 'water'
+            ? 'water_splash'
+            : storyAmbience === 'night' || storyAmbience === 'storm'
+              ? 'thunder'
+              : 'footsteps';
+        sanitizedLines[0].sfxTiming = 'before';
+      }
 
       if (!sanitizedLines.length) {
         return res.status(422).json({ error: 'Could not extract any playable lines from the input.' });
@@ -547,7 +598,7 @@ Rules:
         speechConfig: {
           voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
         },
-        systemInstruction: `You are a voice actor. Speak ONLY the exact ${langName} text provided by the user verbatim in this style: ${styleDirection}. Do not add greetings, explanations, or extra words.`,
+        systemInstruction: `You are a voice actor. ${styleDirection} Speak ONLY the exact ${langName} text provided by the user verbatim from start to finish without cutting off the ending, and do not add greetings or extra commentary.`,
       },
       callbacks: {
         onmessage: (msg) => {
@@ -558,7 +609,7 @@ Rules:
           }
           if (msg.serverContent?.turnComplete && !resolved) {
             resolved = true;
-            resolveTurn();
+            setTimeout(resolveTurn, 160);
           }
         },
         onerror: (err) => {

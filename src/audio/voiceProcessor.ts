@@ -23,8 +23,9 @@ export async function processSpeechWavToStudioBuffer(
   const rawArrayBuffer = base64ToArrayBuffer(wavBase64);
   const decoded = await decodeCtx.decodeAudioData(rawArrayBuffer.slice(0));
 
-  const targetFrames = Math.max(1, Math.ceil(decoded.duration * STUDIO_SAMPLE_RATE));
-  const offline = new OfflineAudioContext(2, targetFrames, STUDIO_SAMPLE_RATE);
+  const speechFrames = Math.max(1, Math.ceil(decoded.duration * STUDIO_SAMPLE_RATE));
+  const tailSilenceFrames = Math.floor(0.35 * STUDIO_SAMPLE_RATE); // 350ms clean silence padding
+  const offline = new OfflineAudioContext(2, speechFrames, STUDIO_SAMPLE_RATE);
 
   const src = offline.createBufferSource();
   src.buffer = decoded;
@@ -56,7 +57,13 @@ export async function processSpeechWavToStudioBuffer(
   src.start(0);
   const rendered = await offline.startRendering();
 
-  // 4. Peak-normalize to -1dB (0.89125) and apply 5ms click-free edge micro-fades
+  // 4. Peak-normalize speech to -1dB (0.89125) and pad 350ms clean silence at end so words never clip
+  const padded = decodeCtx.createBuffer(
+    2,
+    speechFrames + tailSilenceFrames,
+    STUDIO_SAMPLE_RATE
+  );
+
   const targetPeak = 0.89125;
   let maxPeak = 0;
   for (let ch = 0; ch < rendered.numberOfChannels; ch++) {
@@ -67,22 +74,24 @@ export async function processSpeechWavToStudioBuffer(
     }
   }
 
-  if (maxPeak > 0.005) {
-    const gain = Math.min(3.5, targetPeak / maxPeak);
-    const fadeSamples = Math.min(Math.floor(0.005 * STUDIO_SAMPLE_RATE), Math.floor(rendered.length / 4));
-    for (let ch = 0; ch < rendered.numberOfChannels; ch++) {
-      const data = rendered.getChannelData(ch);
-      for (let i = 0; i < data.length; i++) {
-        let sample = data[i] * gain;
-        if (i < fadeSamples) {
-          sample *= i / fadeSamples;
-        } else if (i > data.length - fadeSamples) {
-          sample *= (data.length - 1 - i) / fadeSamples;
-        }
-        data[i] = Math.max(-0.98, Math.min(0.98, sample));
+  const gain = maxPeak > 0.005 ? Math.min(3.5, targetPeak / maxPeak) : 1.0;
+  const fadeInSamples = Math.min(Math.floor(0.004 * STUDIO_SAMPLE_RATE), Math.floor(rendered.length / 6));
+  const fadeOutSamples = Math.min(Math.floor(0.008 * STUDIO_SAMPLE_RATE), Math.floor(rendered.length / 6));
+
+  for (let ch = 0; ch < 2; ch++) {
+    const srcData = rendered.getChannelData(Math.min(ch, rendered.numberOfChannels - 1));
+    const dstData = padded.getChannelData(ch);
+    for (let i = 0; i < srcData.length; i++) {
+      let sample = srcData[i] * gain;
+      if (i < fadeInSamples) {
+        sample *= i / fadeInSamples;
+      } else if (i > srcData.length - fadeOutSamples) {
+        sample *= (srcData.length - 1 - i) / fadeOutSamples;
       }
+      dstData[i] = Math.max(-0.98, Math.min(0.98, sample));
     }
+    // Remaining tailSilenceFrames in dstData stay zeroed (350ms pure silence)
   }
 
-  return rendered;
+  return padded;
 }

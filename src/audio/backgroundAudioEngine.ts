@@ -1,8 +1,8 @@
 import type { AmbienceSelection, StoryAmbienceType } from '../types/studio';
 import { getCachedAmbienceBuffer } from './preRenderer';
 
-export const AMBIENCE_SPEAKING_GAIN = 0.16;
-export const AMBIENCE_PAUSE_GAIN = 0.28;
+export const AMBIENCE_SPEAKING_GAIN = 0.12;
+export const AMBIENCE_PAUSE_GAIN = 0.22;
 export const ONE_SHOT_SFX_GAIN = 0.35;
 
 /**

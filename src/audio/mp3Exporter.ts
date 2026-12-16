@@ -16,9 +16,9 @@ import { STUDIO_SAMPLE_RATE } from './sfxEngine';
 
 /**
  * OfflineAudioContext (44100Hz, Stereo) Master Mixer:
- * - Layer A: Continuous looping story ambience bed with automated voice ducking (0.16 speaking / 0.28 pauses).
+ * - Layer A: Continuous looping story ambience bed with automated voice ducking (0.12 speaking / 0.22 pauses).
  * - Layer B: One-shot action Foley SFX scheduled at exact line cues (gain: 0.35).
- * - Voices + 1000Hz Censor Beeps: Pre-rendered 44.1kHz Stereo buffers.
+ * - Voices + 1000Hz Censor Beeps: Pre-rendered 44.1kHz Stereo buffers (with 350ms end silence padding).
  * Encodes unified normalized master buffer to 192kbps Stereo MP3.
  */
 export async function exportDramaToMp3(
@@ -38,7 +38,7 @@ export async function exportDramaToMp3(
 
   const turnGapSec = 0.38 / speed;
 
-  // Resolve Layer A ambience type
+  // Resolve Layer A ambience type (always active in Radio Drama mode unless manually Off)
   let resolvedAmbience: StoryAmbienceType | null = null;
   if (ambienceSelection === 'off') {
     resolvedAmbience = null;
@@ -132,7 +132,7 @@ export async function exportDramaToMp3(
 
   const offlineCtx = new OfflineAudioContext(2, totalFrames, STUDIO_SAMPLE_RATE);
 
-  // Layer A: Continuous Story Ambience with dynamic ducking (0.16 speaking / 0.28 pauses)
+  // Layer A: Continuous Story Ambience with dynamic ducking (0.12 speaking / 0.22 pauses)
   if (ambienceBuffer && sfxVolume > 0) {
     const ambSrc = offlineCtx.createBufferSource();
     ambSrc.buffer = ambienceBuffer;
@@ -147,10 +147,11 @@ export async function exportDramaToMp3(
 
     for (const win of speechWindows) {
       const rampStart = Math.max(0.3, win.startSec - 0.15);
+      const releaseStart = Math.max(win.startSec + 0.12, win.endSec - 0.32);
       ambGain.gain.setValueAtTime(pauseLevel, rampStart);
       ambGain.gain.linearRampToValueAtTime(speakLevel, win.startSec + 0.12);
-      ambGain.gain.setValueAtTime(speakLevel, Math.max(win.startSec + 0.12, win.endSec - 0.05));
-      ambGain.gain.linearRampToValueAtTime(pauseLevel, Math.min(totalDurationSec - 0.3, win.endSec + 0.25));
+      ambGain.gain.setValueAtTime(speakLevel, releaseStart);
+      ambGain.gain.linearRampToValueAtTime(pauseLevel, Math.min(totalDurationSec - 0.3, win.endSec + 0.08));
     }
 
     ambGain.gain.setValueAtTime(pauseLevel, Math.max(0.35, totalDurationSec - 0.45));

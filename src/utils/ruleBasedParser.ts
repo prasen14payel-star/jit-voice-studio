@@ -33,23 +33,23 @@ function inferStoryAmbience(fullText: string): StoryAmbienceType {
 
 function inferOneShotSfxFromText(text: string): { sfx: SfxType; timing: SfxTiming } {
   const t = text.toLowerCase();
-  if (/(thunder|lightning|বাজ|বিদ্যুৎ|बिजली|गरज)/i.test(t)) {
-    return { sfx: 'thunder', timing: 'before' };
-  }
-  if (/(door|knock|creak|দরজা|কড়া|কড়া|दरवाजा|खटखट)/i.test(t)) {
-    return { sfx: 'door', timing: 'before' };
-  }
-  if (/(footstep|walking|corridor|step|পায়ের|পায়ের|হাঁট|कदम|आहट)/i.test(t)) {
-    return { sfx: 'footsteps', timing: 'before' };
-  }
-  if (/(splash|wave|dive|ঢেউ|ঝাঁপ|ছলাৎ|छपाक|लहर)/i.test(t)) {
+  if (/(pond|water|splash|lake|river|wave|dive|পুকুর|জল|পানি|নদী|ঢেউ|ঝাঁপ|ছলাৎ|नदी|तालाब|पानी|छपाक|लहर)/i.test(t)) {
     return { sfx: 'water_splash', timing: 'before' };
   }
-  if (/(laugh|chuckle|giggle|হেসে|হাসি|হাহা|हंस|खिलखिला)/i.test(t)) {
+  if (/(door|knock|creak|latch|gate|দরজা|কড়া|কড়া|খুল|दरवाजा|खटखट)/i.test(t)) {
+    return { sfx: 'door', timing: 'before' };
+  }
+  if (/(footstep|walking|corridor|approach|step|এগিয়ে|হাঁট|পায়ের|পায়ের|কদম|कदम|आहट|चल)/i.test(t)) {
+    return { sfx: 'footsteps', timing: 'before' };
+  }
+  if (/(laugh|chuckle|giggle|smil|হেসে|হাসি|হাহা|খিলখিল|हंस|खिलखिला|मुस्कुरा)/i.test(t)) {
     return { sfx: 'laugh_sfx', timing: 'before' };
   }
-  if (/(cry|sob|weep|কাঁদ|কান্না|রোতে|रोते|सिसक)/i.test(t)) {
+  if (/(cry|sob|weep|scream|shriek|চিৎকার|কাঁদ|কান্না|আর্তনাদ|রোতে|চেঁচ|रोते|सिसक|चिल्ला)/i.test(t)) {
     return { sfx: 'cry_sfx', timing: 'before' };
+  }
+  if (/(night|dark|storm|thunder|lightning|eerie|horror|ghost|রাত|অন্ধকার|ঝড়|ঝড়|বাজ|বিদ্যুৎ|ভূত|अंधेरा|रात|तूफान|बिजली)/i.test(t)) {
+    return { sfx: 'thunder', timing: 'before' };
   }
   return { sfx: 'none', timing: 'before' };
 }
@@ -207,6 +207,16 @@ export function buildRuleBasedScript(
         });
       }
     }
+  }
+
+  if (mode === 'drama' && lines.length > 0 && lines.every((l) => l.sfx === 'none')) {
+    lines[0].sfx =
+      storyAmbience === 'water'
+        ? 'water_splash'
+        : storyAmbience === 'night' || storyAmbience === 'storm'
+          ? 'thunder'
+          : 'footsteps';
+    lines[0].sfxTiming = 'before';
   }
 
   return {
