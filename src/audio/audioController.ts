@@ -1,5 +1,6 @@
 import type {
   AmbienceSelection,
+  CharacterRole,
   OutputLanguage,
   PreRenderedLine,
   ReadingMode,
@@ -135,6 +136,13 @@ export class StudioAudioController {
       }
     });
     this.activeSources.clear();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
     this.bgEngine?.stopAll();
   }
 
@@ -154,6 +162,13 @@ export class StudioAudioController {
     if (this.ctx && this.ctx.state === 'running') {
       void this.ctx.suspend();
     }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.pause();
+      } catch {
+        // ignore
+      }
+    }
     this.status = 'paused';
     this.callbacks.onStatusChange('paused');
   }
@@ -162,6 +177,13 @@ export class StudioAudioController {
     if (this.status !== 'paused') return;
     if (this.ctx && this.ctx.state !== 'running') {
       await this.ctx.resume();
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.resume();
+      } catch {
+        // ignore
+      }
     }
     this.status = 'playing';
     this.callbacks.onStatusChange('playing');
@@ -214,15 +236,100 @@ export class StudioAudioController {
     });
   }
 
+  private getBrowserSpeechVoice(langCode: string, role: CharacterRole): SpeechSynthesisVoice | null {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+    const voices = window.speechSynthesis.getVoices();
+    if (!voices.length) return null;
+    const matching = voices.filter((v) =>
+      v.lang.toLowerCase().startsWith(langCode.split('-')[0].toLowerCase())
+    );
+    const pool = matching.length > 0 ? matching : voices;
+    const femaleHint = role === 'young_female' || role === 'elderly_female' || role === 'kid';
+    const preferred = pool.find((v) =>
+      femaleHint
+        ? /female|woman|lekha|kalpana|heera|tanishaa|aditi|raveena|priya/i.test(v.name)
+        : /male|man|rishi|prabhat|bashkar|hemant|madhur/i.test(v.name)
+    );
+    return preferred || pool[0] || null;
+  }
+
+  private playBrowserSpeechSegment(
+    text: string,
+    language: OutputLanguage,
+    role: CharacterRole,
+    fallbackDurationMs: number,
+    myRunId: number
+  ): Promise<void> {
+    return new Promise((resolve) => {
+      if (myRunId !== this.runId) {
+        resolve();
+        return;
+      }
+
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        void this.waitWithPauseSupport(fallbackDurationMs, myRunId).then(resolve);
+        return;
+      }
+
+      const langCode = language === 'bn' ? 'bn-IN' : language === 'hi' ? 'hi-IN' : 'en-IN';
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = langCode;
+
+      const voice = this.getBrowserSpeechVoice(langCode, role);
+      if (voice) utterance.voice = voice;
+
+      // Distinct age & gender pitch/rate tuning per character role
+      const roleTuning: Record<CharacterRole, { pitch: number; rate: number }> = {
+        kid: { pitch: 1.45, rate: 1.08 },
+        young_female: { pitch: 1.22, rate: 1.0 },
+        young_male: { pitch: 0.96, rate: 1.02 },
+        elderly: { pitch: 0.72, rate: 0.86 },
+        elderly_female: { pitch: 0.86, rate: 0.88 },
+        villain: { pitch: 0.68, rate: 0.94 },
+        narrator: { pitch: 1.0, rate: 1.0 },
+      };
+      const tune = roleTuning[role] || roleTuning.narrator;
+      utterance.pitch = tune.pitch;
+      utterance.rate = Math.max(0.65, Math.min(1.85, tune.rate * this.speed));
+
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        // 350ms end silence padding so sentences never clip
+        void this.waitWithPauseSupport(350, myRunId).then(resolve);
+      };
+
+      const maxWait = Math.max(2200, Math.min(14000, fallbackDurationMs + 2000));
+      const safetyTimer = setTimeout(finish, maxWait);
+
+      utterance.onend = () => {
+        clearTimeout(safetyTimer);
+        finish();
+      };
+      utterance.onerror = () => {
+        clearTimeout(safetyTimer);
+        finish();
+      };
+
+      try {
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        clearTimeout(safetyTimer);
+        void this.waitWithPauseSupport(fallbackDurationMs, myRunId).then(resolve);
+      }
+    });
+  }
+
   /**
    * Dual-Layer Playback Engine:
-   * - Layer A: Continuous Story Ambience Bed loops across ALL lines (0.16 speaking / 0.28 pauses).
-   * - Layer B: One-Shot Action Foley SFX triggers at exact dialogue cues (gain: 0.35).
+   * - Layer A: Continuous Story Ambience Bed loops across ALL lines (0.11 speaking / 0.20 pauses).
+   * - Layer B: One-Shot Action Foley SFX & [SFX: ...] cues trigger at exact dialogue cues (gain: 0.45 / 0.42).
    */
   public async playPreRenderedQueue(
     lines: ScriptLine[],
     preRenderedMap: Record<string, PreRenderedLine>,
-    _language: OutputLanguage,
+    language: OutputLanguage,
     ambienceSelection: AmbienceSelection,
     storyDefaultAmbience: StoryAmbienceType,
     mode: ReadingMode,
@@ -262,26 +369,32 @@ export class StudioAudioController {
           if (myRunId !== this.runId) return;
         }
 
+        for (const extra of preRendered?.extraSfxBuffers ?? []) {
+          await this.bgEngine?.playOneShotSequential(extra.buffer, extra.sfx);
+          if (myRunId !== this.runId) return;
+        }
+
         if (oneShotBuf && line.sfx !== 'none' && line.sfxTiming === 'during') {
           this.bgEngine?.playOneShotOverlay(oneShotBuf, line.sfx);
         }
 
-        const playableSegments = preRendered?.segments.filter((s) => Boolean(s.buffer)) ?? [];
-        if (playableSegments.length === 0) {
-          const reason =
-            preRendered?.errorReason ||
-            `Line ${i + 1} has no Gemini voice buffer. Click Re-voice to synthesize.`;
-          this.callbacks.onError(reason);
-          this.stop();
-          return;
-        }
-
-        // Duck Layer A ambience to 0.12 while character speaks
+        const playableSegments = preRendered?.segments ?? [];
         this.bgEngine?.setSpeakingState(true);
 
         for (const seg of playableSegments) {
           if (myRunId !== this.runId) break;
-          if (seg.buffer) {
+          if (seg.kind === 'beep' && seg.buffer) {
+            await this.playBufferSequential(seg.buffer, this.voiceGain!, 1.0, myRunId);
+          } else if (preRendered?.source === 'browser-tts' && seg.spokenText) {
+            const estMs = seg.buffer ? seg.buffer.duration * 1000 : 1800;
+            await this.playBrowserSpeechSegment(
+              seg.spokenText,
+              language,
+              line.role,
+              estMs,
+              myRunId
+            );
+          } else if (seg.buffer) {
             await this.playBufferSequential(
               seg.buffer,
               this.voiceGain!,
@@ -293,11 +406,15 @@ export class StudioAudioController {
 
         if (myRunId !== this.runId) return;
 
-        // Swell Layer A ambience to 0.22 during pause between dialogues
         this.bgEngine?.setSpeakingState(false);
 
         if (oneShotBuf && line.sfx !== 'none' && line.sfxTiming === 'after') {
           await this.bgEngine?.playOneShotSequential(oneShotBuf, line.sfx);
+          if (myRunId !== this.runId) return;
+        }
+
+        for (const trail of preRendered?.trailingSfxBuffers ?? []) {
+          await this.bgEngine?.playOneShotSequential(trail.buffer, trail.sfx);
           if (myRunId !== this.runId) return;
         }
 

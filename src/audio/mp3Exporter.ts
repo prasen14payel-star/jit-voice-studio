@@ -89,6 +89,17 @@ export async function exportDramaToMp3(
       cursorSec += sfxBuf.duration;
     }
 
+    if (sfxVolume > 0) {
+      for (const extra of pre.extraSfxBuffers ?? []) {
+        oneShotEvents.push({
+          buffer: extra.buffer,
+          startSec: cursorSec,
+          sfx: extra.sfx,
+        });
+        cursorSec += extra.buffer.duration;
+      }
+    }
+
     if (sfxBuf && line.sfx !== 'none' && line.sfxTiming === 'during' && sfxVolume > 0) {
       oneShotEvents.push({
         buffer: sfxBuf,
@@ -119,6 +130,17 @@ export async function exportDramaToMp3(
         sfx: line.sfx,
       });
       cursorSec += sfxBuf.duration;
+    }
+
+    if (sfxVolume > 0) {
+      for (const trail of pre.trailingSfxBuffers ?? []) {
+        oneShotEvents.push({
+          buffer: trail.buffer,
+          startSec: cursorSec,
+          sfx: trail.sfx,
+        });
+        cursorSec += trail.buffer.duration;
+      }
     }
 
     if (i < lines.length - 1) {

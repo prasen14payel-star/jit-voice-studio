@@ -3,8 +3,16 @@ import type {
   DramaScript,
   OutputLanguage,
   ReadingMode,
+  ScriptLine,
+  SfxType,
 } from '../types/studio';
 import { buildRuleBasedScript } from './ruleBasedParser';
+import {
+  classifySfxDescription,
+  isInvalidSfxSpeakerName,
+  splitTextAndWrittenSfx,
+  stripWrittenSfxTags,
+} from './sfxCueParser';
 
 async function postJson<T>(url: string, body: unknown): Promise<T> {
   const res = await fetch(url, {
@@ -43,6 +51,64 @@ export async function formatStudioText(
   return res.text;
 }
 
+function sanitizeAiScriptLines(lines: ScriptLine[]): ScriptLine[] {
+  const cleanLines: ScriptLine[] = [];
+  let pendingSfx: SfxType[] = [];
+
+  for (const line of lines) {
+    const blocks = splitTextAndWrittenSfx(line.text);
+    const extractedFromText: SfxType[] = [];
+    for (const b of blocks) {
+      if (b.type === 'sfx') {
+        extractedFromText.push(...b.sfxList);
+      }
+    }
+
+    const cleanText = stripWrittenSfxTags(line.text);
+    if (isInvalidSfxSpeakerName(line.speakerName) || !cleanText) {
+      if (extractedFromText.length > 0) {
+        pendingSfx.push(...extractedFromText);
+      } else if (line.sfx !== 'none') {
+        pendingSfx.push(line.sfx);
+      } else {
+        pendingSfx.push(...classifySfxDescription(`${line.speakerName} ${line.text}`));
+      }
+      continue;
+    }
+
+    const combinedIncoming = [...pendingSfx, ...extractedFromText];
+    pendingSfx = [];
+
+    let primarySfx = line.sfx;
+    const extraSfx: SfxType[] = [...(line.extraSfx ?? [])];
+    if (combinedIncoming.length > 0) {
+      const merged = [...combinedIncoming];
+      if (primarySfx !== 'none' && !merged.includes(primarySfx)) {
+        merged.push(primarySfx);
+      }
+      primarySfx = merged[0];
+      extraSfx.unshift(...merged.slice(1));
+    }
+
+    const censored = censorProfanity(cleanText);
+    cleanLines.push({
+      ...line,
+      text: cleanText,
+      sfx: primarySfx,
+      ...(extraSfx.length > 0 ? { extraSfx } : {}),
+      hasProfanity: censored.hasProfanity,
+      censoredCount: censored.censoredCount,
+    });
+  }
+
+  if (pendingSfx.length > 0 && cleanLines.length > 0) {
+    const last = cleanLines[cleanLines.length - 1];
+    last.trailingSfx = [...(last.trailingSfx ?? []), ...pendingSfx];
+  }
+
+  return cleanLines;
+}
+
 export async function generateDramaScript(
   text: string,
   language: OutputLanguage,
@@ -50,18 +116,17 @@ export async function generateDramaScript(
 ): Promise<{ script: DramaScript; usedLocalFallback: boolean }> {
   try {
     const script = await postJson<DramaScript>('/api/script', { text, language, mode });
-    const censoredLines = script.lines.map((line) => {
-      const censored = censorProfanity(line.text);
+    const sanitizedLines = sanitizeAiScriptLines(script.lines);
+    if (sanitizedLines.length === 0) {
       return {
-        ...line,
-        hasProfanity: censored.hasProfanity,
-        censoredCount: censored.censoredCount,
+        script: buildRuleBasedScript(text, language, mode),
+        usedLocalFallback: true,
       };
-    });
+    }
     return {
       script: {
         ...script,
-        lines: censoredLines,
+        lines: sanitizedLines,
       },
       usedLocalFallback: false,
     };

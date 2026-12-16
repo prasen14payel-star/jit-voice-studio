@@ -7,6 +7,7 @@ export type CharacterRole =
   | 'young_male'
   | 'young_female'
   | 'elderly'
+  | 'elderly_female'
   | 'villain'
   | 'kid';
 
@@ -37,6 +38,10 @@ export type SfxType =
   | 'laugh_sfx'
   | 'cry_sfx'
   | 'water_splash'
+  | 'night_wind'
+  | 'horror_scream'
+  | 'glass_shatter'
+  | 'ghost_laugh'
   | 'rain'
   | 'storm'
   | 'water'
@@ -53,6 +58,8 @@ export interface ScriptLine {
   text: string;
   sfx: SfxType;
   sfxTiming: SfxTiming;
+  extraSfx?: SfxType[];
+  trailingSfx?: SfxType[];
   hasProfanity?: boolean;
   censoredCount?: number;
 }
@@ -70,14 +77,16 @@ export interface PreRenderedSegment {
   lineId: string;
   kind: 'speech' | 'beep';
   buffer: AudioBuffer | null;
+  spokenText?: string;
 }
 
 export interface PreRenderedLine {
   lineId: string;
   segments: PreRenderedSegment[];
   sfxBuffer: AudioBuffer | null;
-  source: 'studio-buffer' | 'error';
-  errorReason?: string;
+  extraSfxBuffers?: Array<{ sfx: SfxType; buffer: AudioBuffer }>;
+  trailingSfxBuffers?: Array<{ sfx: SfxType; buffer: AudioBuffer }>;
+  source: 'studio-buffer' | 'browser-tts';
   cacheKey: string;
 }
 

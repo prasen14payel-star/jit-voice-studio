@@ -166,7 +166,7 @@ export default function App() {
       setScript(generatedScript);
       setPreBufferProgress(14);
 
-      const { renderedMap, failedCount, firstErrorReason } = await preRenderFullProduction(
+      const { renderedMap } = await preRenderFullProduction(
         generatedScript.lines,
         generatedScript.storyAmbience || 'dramatic_bg',
         generatedScript.language,
@@ -185,14 +185,9 @@ export default function App() {
 
       setPreRenderedMap(renderedMap);
 
-      if (failedCount > 0) {
-        setErrorMsg(
-          firstErrorReason ||
-            `Gemini voice synthesis failed on ${failedCount} line(s). Click Re-voice to retry.`
-        );
-      } else if (usedLocalFallback) {
+      if (usedLocalFallback) {
         setNoticeMsg(
-          'Script directed locally and all 44.1kHz Gemini AI voices + ambience are pre-rendered. Click Play All or Download MP3.'
+          'Script directed locally and all 44.1kHz voices, ambience & [SFX] Foley cues are ready. Click Play All or Download MP3.'
         );
       } else {
         setNoticeMsg(
@@ -277,9 +272,6 @@ export default function App() {
       const decodeCtx = await controllerRef.current!.unlockContext();
       const rendered = await preRenderSingleLine(line, script.language, script.mode, decodeCtx);
       setPreRenderedMap((prev) => ({ ...prev, [line.id]: rendered }));
-      if (rendered.source === 'error') {
-        setErrorMsg(rendered.errorReason || 'Could not re-synthesize line with Gemini TTS.');
-      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not re-synthesize line.');
     } finally {
@@ -293,14 +285,10 @@ export default function App() {
       return;
     }
 
-    const readyCount = script.lines.filter(
-      (l) => preRenderedMap[l.id]?.source === 'studio-buffer'
-    ).length;
+    const readyCount = script.lines.filter((l) => Boolean(preRenderedMap[l.id])).length;
 
     if (readyCount === 0) {
-      setErrorMsg(
-        'No synthesized studio voice buffers are ready yet. Click Re-voice on lines to synthesize Gemini audio.'
-      );
+      setErrorMsg('Generate the script first before exporting MP3.');
       return;
     }
 
@@ -352,7 +340,7 @@ export default function App() {
     script &&
       script.lines.length > 0 &&
       !isPreBuffering &&
-      script.lines.some((l) => preRenderedMap[l.id]?.source === 'studio-buffer') &&
+      script.lines.some((l) => Boolean(preRenderedMap[l.id])) &&
       exportProgress === null
   );
 

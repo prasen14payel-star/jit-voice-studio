@@ -24,7 +24,12 @@ function normalizeAudioBuffer(buffer: AudioBuffer, targetPeak: number, maxGain =
 
 export function getSfxGainProfile(sfx: SfxType): { baseGain: number; duckedGain: number } {
   switch (sfx) {
-    // Layer B: One-Shot Action SFX ('door' boosted to 0.42, other cues at 0.35)
+    // Written [SFX: ...] & Drama Action Foley cues (gain: 0.45 / 0.42)
+    case 'night_wind':
+    case 'horror_scream':
+    case 'glass_shatter':
+    case 'ghost_laugh':
+      return { baseGain: 0.45, duckedGain: 0.32 };
     case 'door':
       return { baseGain: 0.42, duckedGain: 0.30 };
     case 'thunder':
@@ -32,16 +37,16 @@ export function getSfxGainProfile(sfx: SfxType): { baseGain: number; duckedGain:
     case 'laugh_sfx':
     case 'cry_sfx':
     case 'water_splash':
-      return { baseGain: 0.35, duckedGain: 0.25 };
+      return { baseGain: 0.38, duckedGain: 0.28 };
     // Ambience / legacy weather cues
     case 'rain':
     case 'water':
-      return { baseGain: 0.28, duckedGain: 0.16 };
+      return { baseGain: 0.32, duckedGain: 0.16 };
     case 'storm':
-      return { baseGain: 0.34, duckedGain: 0.16 };
+      return { baseGain: 0.36, duckedGain: 0.16 };
     case 'night':
     case 'dramatic_bg':
-      return { baseGain: 0.24, duckedGain: 0.16 };
+      return { baseGain: 0.28, duckedGain: 0.16 };
     case 'none':
     default:
       return { baseGain: 0, duckedGain: 0 };
@@ -304,17 +309,36 @@ export async function renderBandLimitedSfxBuffer(
 ): Promise<AudioBuffer | null> {
   if (sfx === 'none') return null;
 
-  if (sfx === 'rain' || sfx === 'storm' || sfx === 'water' || sfx === 'night' || sfx === 'dramatic_bg') {
+  if (sfx === 'storm' || sfx === 'water' || sfx === 'night' || sfx === 'dramatic_bg') {
     return renderContinuousAmbienceBuffer(sfx);
   }
 
-  const dur = sfx === 'door' ? 1.32 : sfx === 'footsteps' ? 2.0 : sfx === 'thunder' ? 2.8 : 1.9;
+  const dur =
+    sfx === 'door'
+      ? 1.32
+      : sfx === 'night_wind'
+        ? 2.4
+        : sfx === 'horror_scream'
+          ? 2.2
+          : sfx === 'glass_shatter'
+            ? 1.85
+            : sfx === 'ghost_laugh'
+              ? 2.35
+              : sfx === 'footsteps'
+                ? 2.0
+                : sfx === 'thunder'
+                  ? 2.8
+                  : sfx === 'rain'
+                    ? 2.4
+                    : 1.9;
   const length = Math.floor(dur * STUDIO_SAMPLE_RATE);
   const ctx = new OfflineAudioContext(2, length, STUDIO_SAMPLE_RATE);
 
   const masterLowpass = ctx.createBiquadFilter();
   masterLowpass.type = 'lowpass';
-  masterLowpass.frequency.setValueAtTime(4000, 0);
+  const masterCutoff =
+    sfx === 'night_wind' || sfx === 'glass_shatter' || sfx === 'horror_scream' ? 11500 : 4200;
+  masterLowpass.frequency.setValueAtTime(masterCutoff, 0);
   masterLowpass.Q.setValueAtTime(0.7, 0);
 
   const masterEnv = ctx.createGain();
@@ -572,8 +596,233 @@ export async function renderBandLimitedSfxBuffer(
     sobOsc.start(0);
     sobOsc.stop(dur - 0.02);
     breathSrc.start(0);
+  } else if (sfx === 'rain') {
+    const rainBuf = createPinkBrownNoiseBuffer(ctx, dur, 0.45, 414);
+    const src = ctx.createBufferSource();
+    src.buffer = rainBuf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1150, 0);
+    bp.Q.setValueAtTime(0.6, 0);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.01, 0);
+    g.gain.linearRampToValueAtTime(0.95, 0.25);
+    g.gain.linearRampToValueAtTime(0.95, dur - 0.35);
+    g.gain.exponentialRampToValueAtTime(0.01, dur);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(masterLowpass);
+    src.start(0);
+  } else if (sfx === 'night_wind') {
+    // Eerie howling wind (bandpass pink noise sweep) + rhythmic 4200Hz cricket chirps
+    const windBuf = createPinkBrownNoiseBuffer(ctx, dur, 0.58, 616);
+    const wSrc = ctx.createBufferSource();
+    wSrc.buffer = windBuf;
+    const wBp = ctx.createBiquadFilter();
+    wBp.type = 'bandpass';
+    wBp.frequency.setValueAtTime(240, 0);
+    wBp.frequency.exponentialRampToValueAtTime(680, 0.85);
+    wBp.frequency.exponentialRampToValueAtTime(290, 1.8);
+    wBp.frequency.exponentialRampToValueAtTime(460, dur);
+    wBp.Q.setValueAtTime(2.6, 0);
+
+    const wGain = ctx.createGain();
+    wGain.gain.setValueAtTime(0.01, 0);
+    wGain.gain.linearRampToValueAtTime(1.15, 0.45);
+    wGain.gain.linearRampToValueAtTime(0.85, 1.6);
+    wGain.gain.exponentialRampToValueAtTime(0.02, dur);
+
+    wSrc.connect(wBp);
+    wBp.connect(wGain);
+    wGain.connect(masterLowpass);
+    wSrc.start(0);
+
+    // Rhythmic 4200Hz cricket pulse train
+    const cricketOsc = ctx.createOscillator();
+    cricketOsc.type = 'sine';
+    cricketOsc.frequency.setValueAtTime(4200, 0);
+    const cGain = ctx.createGain();
+    cGain.gain.setValueAtTime(0.0001, 0);
+    const chirps = [0.12, 0.62, 1.15, 1.72];
+    chirps.forEach((t) => {
+      cGain.gain.setValueAtTime(0.0001, t);
+      cGain.gain.linearRampToValueAtTime(0.28, t + 0.03);
+      cGain.gain.linearRampToValueAtTime(0.001, t + 0.08);
+      cGain.gain.linearRampToValueAtTime(0.26, t + 0.12);
+      cGain.gain.linearRampToValueAtTime(0.001, t + 0.18);
+      cGain.gain.linearRampToValueAtTime(0.24, t + 0.22);
+      cGain.gain.linearRampToValueAtTime(0.0001, t + 0.29);
+    });
+    cricketOsc.connect(cGain);
+    cGain.connect(masterLowpass);
+    cricketOsc.start(0);
+    cricketOsc.stop(dur - 0.02);
+  } else if (sfx === 'horror_scream') {
+    // Dramatic dissonant horror riser (0.0s - 0.45s) + sharp vocal shriek (0.45s - 1.45s) + sudden eerie silence
+    const riserA = ctx.createOscillator();
+    const riserB = ctx.createOscillator();
+    riserA.type = 'sawtooth';
+    riserB.type = 'sawtooth';
+    riserA.frequency.setValueAtTime(190, 0);
+    riserA.frequency.exponentialRampToValueAtTime(520, 0.46);
+    riserB.frequency.setValueAtTime(203, 0); // dissonant minor 2nd detune
+    riserB.frequency.exponentialRampToValueAtTime(554, 0.46);
+
+    const rLp = ctx.createBiquadFilter();
+    rLp.type = 'bandpass';
+    rLp.frequency.setValueAtTime(750, 0);
+    rLp.frequency.exponentialRampToValueAtTime(2200, 0.46);
+    rLp.Q.setValueAtTime(1.8, 0);
+
+    const rGain = ctx.createGain();
+    rGain.gain.setValueAtTime(0.01, 0);
+    rGain.gain.exponentialRampToValueAtTime(0.75, 0.44);
+    rGain.gain.exponentialRampToValueAtTime(0.001, 0.56);
+
+    riserA.connect(rLp);
+    riserB.connect(rLp);
+    rLp.connect(rGain);
+    rGain.connect(masterLowpass);
+    riserA.start(0);
+    riserB.start(0);
+    riserA.stop(0.6);
+    riserB.stop(0.6);
+
+    // Sharp vocal-formant shriek burst (0.42s - 1.48s) followed by sudden silence
+    const shriekOsc = ctx.createOscillator();
+    shriekOsc.type = 'sawtooth';
+    shriekOsc.frequency.setValueAtTime(780, 0.42);
+    shriekOsc.frequency.exponentialRampToValueAtTime(1120, 0.62);
+    shriekOsc.frequency.exponentialRampToValueAtTime(490, 1.44);
+
+    const vib = ctx.createOscillator();
+    vib.type = 'sine';
+    vib.frequency.setValueAtTime(22, 0.42);
+    const vibDepth = ctx.createGain();
+    vibDepth.gain.setValueAtTime(34, 0.42);
+    vib.connect(vibDepth);
+    vibDepth.connect(shriekOsc.frequency);
+
+    const breathBuf = createPinkBrownNoiseBuffer(ctx, 1.1, 0.25, 737);
+    const bSrc = ctx.createBufferSource();
+    bSrc.buffer = breathBuf;
+
+    const shriekBp = ctx.createBiquadFilter();
+    shriekBp.type = 'bandpass';
+    shriekBp.frequency.setValueAtTime(1650, 0.42);
+    shriekBp.Q.setValueAtTime(3.0, 0.42);
+
+    const shriekGain = ctx.createGain();
+    shriekGain.gain.setValueAtTime(0.001, 0.42);
+    shriekGain.gain.linearRampToValueAtTime(1.1, 0.48);
+    shriekGain.gain.linearRampToValueAtTime(0.85, 1.05);
+    shriekGain.gain.exponentialRampToValueAtTime(0.001, 1.48); // abrupt eerie cutoff
+
+    shriekOsc.connect(shriekBp);
+    bSrc.connect(shriekBp);
+    shriekBp.connect(shriekGain);
+    shriekGain.connect(masterLowpass);
+
+    shriekOsc.start(0.42);
+    shriekOsc.stop(1.52);
+    vib.start(0.42);
+    vib.stop(1.52);
+    bSrc.start(0.42);
+  } else if (sfx === 'glass_shatter') {
+    // Metallic high-frequency transient crash bursts + resonant ringing glass shard chime decays
+    const crashBuf = createPinkBrownNoiseBuffer(ctx, 0.55, 0.08, 828);
+    const cSrc = ctx.createBufferSource();
+    cSrc.buffer = crashBuf;
+    const cHp = ctx.createBiquadFilter();
+    cHp.type = 'highpass';
+    cHp.frequency.setValueAtTime(2200, 0);
+    const cGain = ctx.createGain();
+    cGain.gain.setValueAtTime(0.01, 0);
+    cGain.gain.linearRampToValueAtTime(1.2, 0.015);
+    cGain.gain.exponentialRampToValueAtTime(0.002, 0.48);
+    cSrc.connect(cHp);
+    cHp.connect(cGain);
+    cGain.connect(masterLowpass);
+    cSrc.start(0);
+
+    const shardFreqs = [
+      { t: 0.01, f: 3120, d: 0.72 },
+      { t: 0.03, f: 4380, d: 0.65 },
+      { t: 0.05, f: 5640, d: 0.58 },
+      { t: 0.09, f: 2790, d: 0.85 },
+      { t: 0.14, f: 3910, d: 0.78 },
+      { t: 0.21, f: 4950, d: 0.85 },
+      { t: 0.30, f: 3420, d: 0.92 },
+    ];
+    shardFreqs.forEach(({ t, f, d }) => {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, t);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.96, t + d);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.32, t + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0005, t + d);
+      osc.connect(g);
+      g.connect(masterLowpass);
+      osc.start(t);
+      osc.stop(t + d + 0.02);
+    });
+  } else if (sfx === 'ghost_laugh') {
+    // Echoing, pitch-modulated eerie ghostly laughter ("ha... ha... ha...") + multi-tap reverb tail
+    const breathNoise = createPinkBrownNoiseBuffer(ctx, dur, 0.38, 959);
+    const breathSrc = ctx.createBufferSource();
+    breathSrc.buffer = breathNoise;
+
+    const haBursts = [
+      { t: 0.06, p0: 410, p1: 310, vol: 0.88 },
+      { t: 0.36, p0: 365, p1: 270, vol: 0.82 },
+      { t: 0.68, p0: 325, p1: 230, vol: 0.78 },
+      { t: 1.02, p0: 290, p1: 195, vol: 0.68 },
+      // Echoing ghostly reverb tail
+      { t: 1.38, p0: 280, p1: 185, vol: 0.40 },
+      { t: 1.72, p0: 265, p1: 175, vol: 0.22 },
+    ];
+
+    const laughOsc = ctx.createOscillator();
+    laughOsc.type = 'sawtooth';
+
+    const eerieVibrato = ctx.createOscillator();
+    eerieVibrato.type = 'sine';
+    eerieVibrato.frequency.setValueAtTime(9.5, 0);
+    const vibAmt = ctx.createGain();
+    vibAmt.gain.setValueAtTime(16, 0);
+    eerieVibrato.connect(vibAmt);
+    vibAmt.connect(laughOsc.frequency);
+
+    const formant = ctx.createBiquadFilter();
+    formant.type = 'bandpass';
+    formant.frequency.setValueAtTime(840, 0);
+    formant.Q.setValueAtTime(3.6, 0);
+
+    const lGain = ctx.createGain();
+    lGain.gain.setValueAtTime(0.0001, 0);
+
+    haBursts.forEach(({ t, p0, p1, vol }) => {
+      laughOsc.frequency.setValueAtTime(p0, t);
+      laughOsc.frequency.exponentialRampToValueAtTime(p1, t + 0.24);
+      lGain.gain.setValueAtTime(0.0001, t);
+      lGain.gain.linearRampToValueAtTime(vol, t + 0.04);
+      lGain.gain.exponentialRampToValueAtTime(0.002, t + 0.27);
+    });
+
+    laughOsc.connect(formant);
+    breathSrc.connect(formant);
+    formant.connect(lGain);
+    lGain.connect(masterLowpass);
+
+    eerieVibrato.start(0);
+    eerieVibrato.stop(dur - 0.02);
+    laughOsc.start(0);
+    laughOsc.stop(dur - 0.02);
+    breathSrc.start(0);
   }
 
   const rendered = await ctx.startRendering();
-  return normalizeAudioBuffer(rendered, 0.88, 12);
+  return normalizeAudioBuffer(rendered, 0.90, 12);
 }

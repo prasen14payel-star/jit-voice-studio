@@ -58,6 +58,7 @@ const ROLE_OPTIONS: Array<{ value: CharacterRole; label: string }> = [
   { value: 'young_male', label: 'Young Male' },
   { value: 'young_female', label: 'Female' },
   { value: 'elderly', label: 'Old Man' },
+  { value: 'elderly_female', label: 'Old Woman' },
   { value: 'villain', label: 'Villain' },
   { value: 'kid', label: 'Child' },
 ];
@@ -74,7 +75,12 @@ const EMOTION_OPTIONS: Array<{ value: EmotionType; label: string }> = [
 const SFX_BADGES: Array<{ value: SfxType; label: string }> = [
   { value: 'none', label: 'None' },
   { value: 'door', label: 'Door' },
+  { value: 'night_wind', label: 'Night Wind' },
+  { value: 'horror_scream', label: 'Scream' },
+  { value: 'glass_shatter', label: 'Shatter' },
+  { value: 'ghost_laugh', label: 'Ghost Laugh' },
   { value: 'thunder', label: 'Thunder' },
+  { value: 'rain', label: 'Rain' },
   { value: 'footsteps', label: 'Footsteps' },
   { value: 'water_splash', label: 'Splash' },
   { value: 'laugh_sfx', label: 'Laugh' },
@@ -133,7 +139,7 @@ export function ScriptTimelinePanel({
 
   const hasLines = Boolean(script && script.lines.length > 0);
   const readyBufferCount = script
-    ? script.lines.filter((l) => preRenderedMap[l.id]?.source === 'studio-buffer').length
+    ? script.lines.filter((l) => Boolean(preRenderedMap[l.id])).length
     : 0;
   const sfxCueCount = script ? script.lines.filter((l) => l.sfx !== 'none').length : 0;
   const censoredTotal = script
@@ -556,9 +562,9 @@ export function ScriptTimelinePanel({
                         <span className="text-emerald-700 dark:text-emerald-400">
                           44.1kHz Gemini AI Studio Audio Ready
                         </span>
-                      ) : pre?.source === 'error' ? (
-                        <span className="font-medium text-red-600 dark:text-red-400">
-                          Voice Error: {pre.errorReason || 'Synthesis failed — click Re-voice'}
+                      ) : pre?.source === 'browser-tts' ? (
+                        <span className="text-emerald-700 dark:text-emerald-400">
+                          Studio Foley + Live Voice Ready
                         </span>
                       ) : (
                         <span>Pending Pre-Buffer</span>
@@ -578,7 +584,7 @@ export function ScriptTimelinePanel({
 
                       <button
                         type="button"
-                        disabled={isPreBuffering || pre?.source !== 'studio-buffer'}
+                        disabled={isPreBuffering || !pre}
                         onClick={() => onPlayFrom(index)}
                         className="inline-flex min-h-[30px] items-center gap-1 rounded bg-slate-900 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-45 whitespace-nowrap shrink-0 dark:bg-blue-600 dark:hover:bg-blue-700"
                       >

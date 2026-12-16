@@ -60,7 +60,7 @@ function getRoleVoiceDsp(role: CharacterRole): RoleVoiceDspProfile {
       };
     case 'elderly':
       return {
-        playbackRate: 0.93, // Measured wise elderly pace
+        playbackRate: 0.93, // Measured wise elderly man pace
         detuneCents: -145, // -8% deeper mature vocal weight
         highpassHz: 72,
         lowpassHz: 9500,
@@ -68,6 +68,17 @@ function getRoleVoiceDsp(role: CharacterRole): RoleVoiceDspProfile {
         warmthGainDb: 3.0,
         presenceFreqHz: 2400,
         presenceGainDb: 1.4,
+      };
+    case 'elderly_female':
+      return {
+        playbackRate: 0.93, // Measured wise elderly woman pace
+        detuneCents: -100, // -5.6% deeper mature timbre
+        highpassHz: 92,
+        lowpassHz: 10500,
+        warmthFreqHz: 230,
+        warmthGainDb: 2.4,
+        presenceFreqHz: 2600,
+        presenceGainDb: 1.8,
       };
     case 'villain':
       return {
@@ -93,6 +104,24 @@ function getRoleVoiceDsp(role: CharacterRole): RoleVoiceDspProfile {
         presenceGainDb: 2.0,
       };
   }
+}
+
+/**
+ * Creates a clean 44.1kHz Stereo timing buffer (including 350ms end silence padding)
+ * for seamless browser speechSynthesis fallback playback and MP3 export timing.
+ */
+export function createSilentCadenceBuffer(
+  decodeCtx: BaseAudioContext,
+  text: string,
+  role: CharacterRole = 'narrator'
+): AudioBuffer {
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  const charEstimate = text.trim().length / 11;
+  const baseSec = Math.max(1.1, Math.max(words * 0.42, charEstimate * 0.95));
+  const rateAdjust = role === 'elderly' || role === 'elderly_female' ? 1.12 : role === 'kid' ? 0.94 : 1.0;
+  const totalSec = baseSec * rateAdjust + 0.35;
+  const frames = Math.max(1, Math.ceil(totalSec * STUDIO_SAMPLE_RATE));
+  return decodeCtx.createBuffer(2, frames, STUDIO_SAMPLE_RATE);
 }
 
 /**

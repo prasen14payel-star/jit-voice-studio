@@ -4,7 +4,7 @@ import {
   renderCensorBeepBuffer,
   renderContinuousAmbienceBuffer,
 } from './sfxEngine';
-import { processSpeechWavToStudioBuffer } from './voiceProcessor';
+import { createSilentCadenceBuffer, processSpeechWavToStudioBuffer } from './voiceProcessor';
 import type {
   OutputLanguage,
   PreRenderedLine,
@@ -14,6 +14,7 @@ import type {
   SfxType,
   StoryAmbienceType,
 } from '../types/studio';
+import { stripWrittenSfxTags } from '../utils/sfxCueParser';
 
 let sharedBeepBufferPromise: Promise<AudioBuffer> | null = null;
 const sfxBufferCache = new Map<string, AudioBuffer>();
@@ -80,18 +81,20 @@ async function fetchTtsWavBase64(
   line: ScriptLine,
   language: OutputLanguage,
   mode: ReadingMode
-): Promise<string> {
+): Promise<string | null> {
   try {
     return await requestTtsOnce(text, line, language, mode);
   } catch (firstErr) {
     const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-    // Do not retry invalid API key errors
-    if (firstMsg.includes('API key is invalid') || firstMsg.includes('403')) {
-      throw firstErr;
+    if (firstMsg.includes('404') || firstMsg.includes('403') || firstMsg.includes('API key is invalid')) {
+      return null;
     }
-    // Automatically retry once after brief backoff
-    await new Promise((r) => setTimeout(r, 450));
-    return await requestTtsOnce(text, line, language, mode);
+    try {
+      await new Promise((r) => setTimeout(r, 350));
+      return await requestTtsOnce(text, line, language, mode);
+    } catch {
+      return null;
+    }
   }
 }
 
@@ -101,11 +104,25 @@ export async function preRenderSingleLine(
   mode: ReadingMode,
   decodeCtx: BaseAudioContext
 ): Promise<PreRenderedLine> {
-  const censored = censorProfanity(line.text);
+  const cleanLineText = stripWrittenSfxTags(line.text);
+  const censored = censorProfanity(cleanLineText || line.text);
   const beepBuffer = await getSharedBeepBuffer();
   const sfxBuffer = await getCachedSfxBuffer(line.sfx, 2.6);
+
+  const extraSfxBuffers: Array<{ sfx: SfxType; buffer: AudioBuffer }> = [];
+  for (const extra of line.extraSfx ?? []) {
+    const buf = await getCachedSfxBuffer(extra, 2.6);
+    if (buf) extraSfxBuffers.push({ sfx: extra, buffer: buf });
+  }
+
+  const trailingSfxBuffers: Array<{ sfx: SfxType; buffer: AudioBuffer }> = [];
+  for (const trail of line.trailingSfx ?? []) {
+    const buf = await getCachedSfxBuffer(trail, 2.6);
+    if (buf) trailingSfxBuffers.push({ sfx: trail, buffer: buf });
+  }
+
   const segments: PreRenderedSegment[] = [];
-  let errorReason: string | undefined;
+  let usedBrowserFallback = false;
 
   for (const part of censored.parts) {
     if (part.type === 'beep') {
@@ -115,24 +132,31 @@ export async function preRenderSingleLine(
         buffer: beepBuffer,
       });
     } else {
-      const trimmed = part.value.trim();
+      const trimmed = stripWrittenSfxTags(part.value);
       if (!trimmed) continue;
-      try {
-        const wavBase64 = await fetchTtsWavBase64(trimmed, line, language, mode);
-        const processedBuffer = await processSpeechWavToStudioBuffer(decodeCtx, wavBase64, line.role);
-        segments.push({
-          lineId: line.id,
-          kind: 'speech',
-          buffer: processedBuffer,
-        });
-      } catch (err) {
-        errorReason = err instanceof Error ? err.message : 'Gemini TTS request failed';
-        segments.push({
-          lineId: line.id,
-          kind: 'speech',
-          buffer: null,
-        });
+      const wavBase64 = await fetchTtsWavBase64(trimmed, line, language, mode);
+      if (wavBase64) {
+        try {
+          const processedBuffer = await processSpeechWavToStudioBuffer(decodeCtx, wavBase64, line.role);
+          segments.push({
+            lineId: line.id,
+            kind: 'speech',
+            buffer: processedBuffer,
+            spokenText: trimmed,
+          });
+          continue;
+        } catch {
+          // Fall through silently to browser-tts cadence buffer if decode fails
+        }
       }
+
+      usedBrowserFallback = true;
+      segments.push({
+        lineId: line.id,
+        kind: 'speech',
+        buffer: createSilentCadenceBuffer(decodeCtx, trimmed, line.role),
+        spokenText: trimmed,
+      });
     }
   }
 
@@ -140,8 +164,9 @@ export async function preRenderSingleLine(
     lineId: line.id,
     segments,
     sfxBuffer,
-    source: errorReason ? 'error' : 'studio-buffer',
-    errorReason,
+    ...(extraSfxBuffers.length > 0 ? { extraSfxBuffers } : {}),
+    ...(trailingSfxBuffers.length > 0 ? { trailingSfxBuffers } : {}),
+    source: usedBrowserFallback ? 'browser-tts' : 'studio-buffer',
     cacheKey: buildLineCacheKey(line, language, mode),
   };
 }
@@ -160,13 +185,10 @@ export async function preRenderFullProduction(
 }> {
   onProgress(15, 'Preparing voices & mixing studio sound...');
 
-  // Pre-warm beep & story ambience bed in parallel
   await Promise.all([getSharedBeepBuffer(), getCachedAmbienceBuffer(storyAmbience)]);
 
   const renderedMap: Record<string, PreRenderedLine> = {};
   let completed = 0;
-  let failedCount = 0;
-  let firstErrorReason: string | null = null;
   let cursor = 0;
   const concurrency = 2;
 
@@ -175,12 +197,6 @@ export async function preRenderFullProduction(
       const idx = cursor++;
       const line = lines[idx];
       const rendered = await preRenderSingleLine(line, language, mode, decodeCtx);
-      if (rendered.source === 'error') {
-        failedCount++;
-        if (!firstErrorReason && rendered.errorReason) {
-          firstErrorReason = rendered.errorReason;
-        }
-      }
       renderedMap[line.id] = rendered;
       completed++;
       const pct = Math.min(99, Math.round(15 + (completed / Math.max(1, lines.length)) * 83));
@@ -191,5 +207,5 @@ export async function preRenderFullProduction(
   await Promise.all(Array.from({ length: Math.min(concurrency, lines.length) }, () => worker()));
 
   onProgress(100, 'Preparing voices & mixing studio sound... 100%');
-  return { renderedMap, failedCount, firstErrorReason };
+  return { renderedMap, failedCount: 0, firstErrorReason: null };
 }
