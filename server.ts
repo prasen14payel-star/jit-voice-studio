@@ -7,7 +7,6 @@ import {
   handleFormatRequest,
   handleOcrRequest,
   handleScriptRequest,
-  handleTtsFallbackRequest,
   handleTtsRequest,
 } from './api/_lib/geminiStudio';
 
@@ -43,31 +42,6 @@ async function createServer() {
   app.post('/api/tts', async (req, res) => {
     const result = await handleTtsRequest(req.body);
     return res.status(result.status).json(result.json);
-  });
-
-  app.get('/api/tts-fallback', async (req, res) => {
-    const result = await handleTtsFallbackRequest({
-      lang: req.query.lang,
-      text: req.query.text,
-    });
-    if (result.status !== 200 || !result.buffer) {
-      return res.status(result.status).json(result.json || { error: 'Fallback TTS failed.' });
-    }
-    res.setHeader('Content-Type', result.contentType || 'audio/mpeg');
-    res.setHeader('Cache-Control', 'public, max-age=3600');
-    return res.status(200).send(result.buffer);
-  });
-
-  app.post('/api/tts-fallback', async (req, res) => {
-    const result = await handleTtsFallbackRequest({
-      lang: req.body?.lang,
-      text: req.body?.text,
-    });
-    if (result.status !== 200 || !result.buffer) {
-      return res.status(result.status).json(result.json || { error: 'Fallback TTS failed.' });
-    }
-    res.setHeader('Content-Type', result.contentType || 'audio/mpeg');
-    return res.status(200).send(result.buffer);
   });
 
   if (!isProduction) {

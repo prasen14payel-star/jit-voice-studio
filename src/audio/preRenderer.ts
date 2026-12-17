@@ -6,7 +6,6 @@ import {
 } from './sfxEngine';
 import {
   createSilentCadenceBuffer,
-  processSpeechArrayBufferToStudioBuffer,
   processSpeechWavToStudioBuffer,
 } from './voiceProcessor';
 import type {
@@ -55,14 +54,27 @@ export function buildLineCacheKey(line: ScriptLine, language: OutputLanguage, mo
   return `${language}::${mode}::${line.role}::${line.emotion}::${line.speakerName}::${line.text}`;
 }
 
+let nextTtsDispatchAt = 0;
+
+async function waitForTtsPacingSlot(minStaggerMs = 1200): Promise<void> {
+  const now = Date.now();
+  const scheduledAt = Math.max(now, nextTtsDispatchAt);
+  nextTtsDispatchAt = scheduledAt + minStaggerMs;
+  const waitMs = scheduledAt - now;
+  if (waitMs > 0) {
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
+}
+
 async function requestTtsOnce(
   text: string,
   line: ScriptLine,
   language: OutputLanguage,
   mode: ReadingMode
 ): Promise<string> {
+  await waitForTtsPacingSlot(1200);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8500);
+  const timer = setTimeout(() => controller.abort(), 40000);
   try {
     const res = await fetch('/api/tts', {
       method: 'POST',
@@ -79,7 +91,11 @@ async function requestTtsOnce(
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.wavBase64) {
-      throw new Error(data.error || `Gemini TTS failed with status ${res.status}`);
+      const err = new Error(data.error || `Gemini TTS failed with status ${res.status}`) as Error & {
+        status?: number;
+      };
+      err.status = res.status;
+      throw err;
     }
     return data.wavBase64 as string;
   } finally {
@@ -93,48 +109,34 @@ async function fetchTtsWavBase64(
   language: OutputLanguage,
   mode: ReadingMode
 ): Promise<string | null> {
-  try {
-    return await requestTtsOnce(text, line, language, mode);
-  } catch (firstErr) {
-    const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-    if (
-      firstMsg.includes('404') ||
-      firstMsg.includes('403') ||
-      firstMsg.includes('429') ||
-      firstMsg.includes('API key is invalid') ||
-      firstErr instanceof DOMException
-    ) {
-      return null;
-    }
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      await new Promise((r) => setTimeout(r, 250));
       return await requestTtsOnce(text, line, language, mode);
-    } catch {
-      return null;
-    }
-  }
-}
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = (err as { status?: number })?.status;
+      const isNonRetryable =
+        status === 400 ||
+        status === 403 ||
+        msg.includes('API key is invalid') ||
+        msg.includes('requests per day');
 
-async function fetchFallbackAudioBuffer(
-  text: string,
-  language: OutputLanguage
-): Promise<ArrayBuffer | null> {
-  const url = `/api/tts-fallback?lang=${encodeURIComponent(language)}&text=${encodeURIComponent(text)}`;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7500);
-    try {
-      const res = await fetch(url, { signal: controller.signal });
-      if (res.ok) {
-        const buf = await res.arrayBuffer();
-        if (buf.byteLength >= 64) {
-          return buf;
-        }
+      if (isNonRetryable || attempt === maxAttempts) {
+        return null;
       }
-    } catch {
-      // retry once cleanly
-    } finally {
-      clearTimeout(timer);
+
+      const isRateOrBusy =
+        status === 429 ||
+        status === 503 ||
+        msg.includes('429') ||
+        msg.includes('503') ||
+        msg.includes('RESOURCE_EXHAUSTED');
+
+      const backoffMs = isRateOrBusy
+        ? 1200 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 250)
+        : 600 * attempt;
+      await new Promise((r) => setTimeout(r, backoffMs));
     }
   }
   return null;
@@ -188,27 +190,7 @@ export async function preRenderSingleLine(
           });
           continue;
         } catch {
-          // Fall through to /api/tts-fallback cloud MP3 stream if decode fails
-        }
-      }
-
-      const fallbackRaw = await fetchFallbackAudioBuffer(trimmed, language);
-      if (fallbackRaw) {
-        try {
-          const processedFallback = await processSpeechArrayBufferToStudioBuffer(
-            decodeCtx,
-            fallbackRaw,
-            line.role
-          );
-          segments.push({
-            lineId: line.id,
-            kind: 'speech',
-            buffer: processedFallback,
-            spokenText: trimmed,
-          });
-          continue;
-        } catch {
-          // Fall through to browser-tts cadence buffer only if completely offline/undecodable
+          // Fall through silently to browser-tts cadence buffer if decode fails
         }
       }
 

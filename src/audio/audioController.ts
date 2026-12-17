@@ -10,10 +10,7 @@ import type {
 } from '../types/studio';
 import { BackgroundAudioEngine } from './backgroundAudioEngine';
 import { getCachedSfxBuffer, getSharedBeepBuffer } from './preRenderer';
-import {
-  processSpeechArrayBufferToStudioBuffer,
-  processSpeechWavToStudioBuffer,
-} from './voiceProcessor';
+import { processSpeechWavToStudioBuffer } from './voiceProcessor';
 
 export type PlaybackStatus = 'idle' | 'playing' | 'paused';
 
@@ -292,24 +289,8 @@ export class StudioAudioController {
     const nativeVoice = await this.getStrictNativeBrowserVoice(language, role);
     if (myRunId !== this.runId) return;
 
-    // If OS/browser lacks a native bn or hi voice, fetch real native audio via /api/tts-fallback -> /api/tts instead of silent or English-accented speechSynthesis
-    if (!nativeVoice && (language === 'bn' || language === 'hi' || language === 'en')) {
-      try {
-        const fbRes = await fetch(
-          `/api/tts-fallback?lang=${encodeURIComponent(language)}&text=${encodeURIComponent(text)}`
-        );
-        if (fbRes.ok && this.ctx) {
-          const arr = await fbRes.arrayBuffer();
-          if (arr.byteLength >= 64) {
-            const studioBuf = await processSpeechArrayBufferToStudioBuffer(this.ctx, arr, role);
-            if (myRunId !== this.runId) return;
-            await this.playBufferSequential(studioBuf, this.voiceGain!, this.speed, myRunId);
-            return;
-          }
-        }
-      } catch {
-        // Fall through to /api/tts attempt
-      }
+    // If OS/browser lacks a native bn or hi voice, fetch real Gemini human audio via /api/tts instead of English-accented speechSynthesis
+    if (!nativeVoice && (language === 'bn' || language === 'hi')) {
       try {
         const res = await fetch('/api/tts', {
           method: 'POST',

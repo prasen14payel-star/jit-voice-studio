@@ -49,6 +49,7 @@ export const ALLOWED_SFX = new Set([
   'dramatic_bg',
 ]);
 
+let flash25CooldownUntil = 0;
 let liteTtsCooldownUntil = 0;
 let previewTtsCooldownUntil = 0;
 const ttsMemoryCache = new Map<
@@ -106,7 +107,7 @@ async function withFastRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<
       if (attempt === maxAttempts || !isRetryableError(err)) {
         throw err;
       }
-      const delayMs = 350 * attempt + Math.floor(Math.random() * 150);
+      const delayMs = 900 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 200);
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
@@ -167,10 +168,10 @@ export function formatApiError(err: unknown): { status: number; message: string;
 
 export function getVoiceForRole(
   role: string
-): 'Puck' | 'Fenrir' | 'Aoede' | 'Charon' | 'Zephyr' | 'Orus' {
+): 'Leda' | 'Fenrir' | 'Aoede' | 'Charon' | 'Zephyr' | 'Orus' {
   switch (role) {
     case 'kid':
-      return 'Puck';
+      return 'Leda';
     case 'young_male':
       return 'Fenrir';
     case 'young_female':
@@ -287,14 +288,35 @@ export function buildTtsStyleDirection(
   return `${langRule} ${langLabel} performance as a ${persona}${nameHint} in a ${mood}, crisp studio clarity, completing every word fully.`;
 }
 
-export function getNativePhoneticDirective(language: string): string {
+export function getEmotionActingLabel(emotion: string): string {
+  switch (emotion) {
+    case 'scared':
+      return 'Scared / Suspense';
+    case 'crying':
+      return 'Sad / Crying';
+    case 'laughing':
+      return 'Laughing / Joyful';
+    case 'angry':
+      return 'Angry / Quarrel';
+    case 'shy':
+      return 'Shy';
+    case 'whisper':
+      return 'Hushed Whisper';
+    case 'calm':
+    default:
+      return 'Calm';
+  }
+}
+
+export function getNativePhoneticDirective(language: string, emotion = 'calm'): string {
+  const emotionLabel = getEmotionActingLabel(emotion);
   if (language === 'bn') {
-    return 'Speak this Bengali dialogue naturally in fluent Indian Bengali accent with appropriate emotion (do not translate or add extra words): ';
+    return `Perform this line like a seasoned Indian Bengali radio-drama voice actor with natural breath pauses, realistic pitch modulation, and genuine ${emotionLabel} emotion in pure fluent Indian Bengali (কলকাতা/পশ্চিমবঙ্গের স্বাভাবিক বাঙালি উচ্চারণ). Speak ONLY the dialogue text:`;
   }
   if (language === 'hi') {
-    return 'Speak this Hindi dialogue naturally in fluent Indian Hindi accent with appropriate emotion (do not translate or add extra words): ';
+    return `Perform this line like a seasoned Indian Hindi radio-drama voice actor with natural breath pauses, realistic pitch modulation, and genuine ${emotionLabel} emotion in pure fluent Indian Hindi. Speak ONLY the dialogue text:`;
   }
-  return 'Speak this English dialogue naturally with appropriate emotion: ';
+  return `Perform this line like a seasoned radio-drama voice actor with natural breath pauses, realistic pitch modulation, and genuine ${emotionLabel} emotion in fluent Indian English. Speak ONLY the dialogue text:`;
 }
 
 export function buildTtsPrompt(
@@ -306,7 +328,7 @@ export function buildTtsPrompt(
   speakerName?: string
 ): string {
   const style = buildTtsStyleDirection(role, emotion, language, mode, speakerName);
-  const directive = getNativePhoneticDirective(language);
+  const directive = getNativePhoneticDirective(language, emotion);
   return `${style}\n${directive}\n\n${text}`;
 }
 
@@ -657,7 +679,8 @@ async function synthesizeViaGeminiLive(
   voice: string,
   styleDirection: string,
   langName: string,
-  timeoutMs = 5800
+  actingDirective: string,
+  timeoutMs = 10000
 ): Promise<string> {
   const chunks: Buffer[] = [];
   let resolved = false;
@@ -668,10 +691,6 @@ async function synthesizeViaGeminiLive(
     rejectTurn = rej;
   });
 
-  const langDirective = getNativePhoneticDirective(
-    langName.includes('Bengali') ? 'bn' : langName.includes('Hindi') ? 'hi' : 'en'
-  );
-
   const session = await audioAi.live.connect({
     model: 'gemini-4-live',
     config: {
@@ -679,7 +698,7 @@ async function synthesizeViaGeminiLive(
       speechConfig: {
         voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
       },
-      systemInstruction: `You are a native ${langName} voice actor. ${styleDirection} ${langDirective} Speak verbatim from the first word to the last syllable without cutting off, and never use a foreign or English accent for Bengali or Hindi words.`,
+      systemInstruction: `You are a seasoned ${langName} radio-drama voice actor. ${styleDirection} ${actingDirective} Speak verbatim from the first word to the last syllable with natural human breath pauses and genuine emotion.`,
     },
     callbacks: {
       onmessage: (msg) => {
@@ -741,133 +760,6 @@ async function synthesizeViaGeminiLive(
   return ensureWavBase64(pcm.toString('base64'), 'audio/L16;rate=24000');
 }
 
-function splitIntoTtsChunks(text: string, maxLen = 180): string[] {
-  const normalized = text.replace(/\s+/g, ' ').trim();
-  if (!normalized) return [];
-  if (normalized.length <= maxLen) return [normalized];
-
-  const sentences = normalized
-    .split(/(?<=[।!?.,;:])\s+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  const chunks: string[] = [];
-  let current = '';
-
-  const pushWordSplit = (segment: string) => {
-    const words = segment.split(/\s+/).filter(Boolean);
-    for (const w of words) {
-      if ((current ? `${current} ${w}` : w).length > maxLen) {
-        if (current) chunks.push(current);
-        if (w.length > maxLen) {
-          for (let i = 0; i < w.length; i += maxLen) {
-            chunks.push(w.slice(i, i + maxLen));
-          }
-          current = '';
-        } else {
-          current = w;
-        }
-      } else {
-        current = current ? `${current} ${w}` : w;
-      }
-    }
-  };
-
-  for (const s of sentences) {
-    if (s.length > maxLen) {
-      if (current) {
-        chunks.push(current);
-        current = '';
-      }
-      pushWordSplit(s);
-    } else if ((current ? `${current} ${s}` : s).length > maxLen) {
-      if (current) chunks.push(current);
-      current = s;
-    } else {
-      current = current ? `${current} ${s}` : s;
-    }
-  }
-  if (current) chunks.push(current);
-  return chunks;
-}
-
-async function synthesizeNativeMp3Buffer(text: string, language: string): Promise<Buffer> {
-  const tl = language === 'bn' ? 'bn' : language === 'hi' ? 'hi' : 'en-IN';
-  const chunks = splitIntoTtsChunks(text, 180);
-  const mp3Buffers: Buffer[] = [];
-
-  for (let i = 0; i < chunks.length; i++) {
-    const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(chunks[i])}`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    let res: Response;
-    try {
-      res = await fetch(url, {
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-          Accept: 'audio/mpeg, audio/*;q=0.9, */*;q=0.8',
-        },
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-    if (!res.ok) {
-      throw new Error(`Native TTS stream returned ${res.status}`);
-    }
-    let buf = Buffer.from(await res.arrayBuffer());
-    if (i > 0 && buf.length > 10 && buf.toString('ascii', 0, 3) === 'ID3') {
-      const size =
-        ((buf[6] & 0x7f) << 21) |
-        ((buf[7] & 0x7f) << 14) |
-        ((buf[8] & 0x7f) << 7) |
-        (buf[9] & 0x7f);
-      buf = buf.subarray(10 + size);
-    }
-    if (buf.length > 0) {
-      mp3Buffers.push(buf);
-    }
-  }
-
-  const combined = Buffer.concat(mp3Buffers);
-  if (combined.length < 64) {
-    throw new Error('Native TTS stream returned empty audio.');
-  }
-  return combined;
-}
-
-async function synthesizeViaNativeStreamProxy(text: string, language: string): Promise<string> {
-  const combined = await synthesizeNativeMp3Buffer(text, language);
-  return combined.toString('base64');
-}
-
-export async function handleTtsFallbackRequest(params: {
-  lang?: unknown;
-  text?: unknown;
-}): Promise<{ status: number; contentType?: string; buffer?: Buffer; json?: any }> {
-  try {
-    const rawText = typeof params.text === 'string' ? params.text : '';
-    const trimmed = stripSfxTagsServer(rawText);
-    if (!trimmed) {
-      return { status: 400, json: { error: 'Missing text for fallback TTS.' } };
-    }
-    if (trimmed.length > 2500) {
-      return { status: 400, json: { error: 'Text too long for fallback TTS.' } };
-    }
-    const rawLang = typeof params.lang === 'string' ? params.lang.toLowerCase() : 'bn';
-    const safeLang = rawLang.startsWith('hi') ? 'hi' : rawLang.startsWith('en') ? 'en' : 'bn';
-    const audioBuffer = await synthesizeNativeMp3Buffer(trimmed, safeLang);
-    return {
-      status: 200,
-      contentType: 'audio/mpeg',
-      buffer: audioBuffer,
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Fallback TTS stream failed.';
-    return { status: 502, json: { error: msg } };
-  }
-}
-
 export async function handleTtsRequest(body: any): Promise<{ status: number; json: any }> {
   try {
     const { text, role, emotion, language, mode, speakerName } = body ?? {};
@@ -904,74 +796,40 @@ export async function handleTtsRequest(body: any): Promise<{ status: number; jso
     }
 
     const clients = getAiClients();
+    if (!clients) {
+      return { status: 500, json: { error: 'GEMINI_API_KEY is not configured on the server.' } };
+    }
+
     const styleDirection = buildTtsStyleDirection(safeRole, safeEmotion, safeLang, safeMode, speakerName);
+    const actingDirective = getNativePhoneticDirective(safeLang, safeEmotion);
     const ttsPrompt = buildTtsPrompt(trimmedText, safeRole, safeEmotion, safeLang, safeMode, speakerName);
 
     let wavBase64: string | null = null;
-    let modelUsed = 'gemini-3.8-flash-lite-tts';
+    let modelUsed = 'gemini-2.5-flash-preview-tts';
     let lastError: unknown = null;
 
-    if (clients && Date.now() >= liteTtsCooldownUntil) {
+    // Primary: gemini-2.5-flash-preview-tts with expressive radio-drama acting directive & 429 backoff
+    if (Date.now() >= previewTtsCooldownUntil) {
       try {
-        const interaction = await Promise.race([
-          clients.audioAi.interactions.create({
-            model: 'gemini-3.8-flash-lite-tts',
-            input: [
-              {
-                type: 'text',
-                text: trimmedText,
-                annotations: [{ type: 'speech_metadata', style: styleDirection }],
-              },
-            ],
-            response_format: { type: 'audio' },
-            generation_config: {
-              speech_config: [{ language: getSpeechLocale(safeLang), voice }],
-            },
-            store: false,
-          }),
-          new Promise<never>((_, rej) =>
-            setTimeout(() => rej(new Error('429 RESOURCE_EXHAUSTED timeout')), 2400)
-          ),
-        ]);
-
-        if (!interaction.output_audio?.data) {
-          throw new Error('Empty audio payload from gemini-3.8-flash-lite-tts');
-        }
-        wavBase64 = ensureWavBase64(
-          interaction.output_audio.data,
-          interaction.output_audio.mime_type || 'audio/wav'
+        const response = await withFastRetry(
+          () =>
+            Promise.race([
+              clients.ai.models.generateContent({
+                model: 'gemini-2.5-flash-preview-tts',
+                contents: [{ parts: [{ text: ttsPrompt }] }],
+                config: {
+                  responseModalities: ['AUDIO'],
+                  speechConfig: {
+                    voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
+                  },
+                },
+              }),
+              new Promise<never>((_, rej) =>
+                setTimeout(() => rej(new Error('503 UNAVAILABLE timeout')), 18000)
+              ),
+            ]),
+          2
         );
-      } catch (err) {
-        lastError = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        if (
-          msg.includes('429') ||
-          msg.includes('404') ||
-          msg.includes('RESOURCE_EXHAUSTED') ||
-          msg.includes('timeout')
-        ) {
-          liteTtsCooldownUntil = Date.now() + 30 * 60 * 1000;
-        }
-      }
-    }
-
-    if (clients && !wavBase64 && Date.now() >= previewTtsCooldownUntil) {
-      try {
-        const response = await Promise.race([
-          clients.ai.models.generateContent({
-            model: 'gemini-2.5-flash-preview-tts',
-            contents: [{ parts: [{ text: ttsPrompt }] }],
-            config: {
-              responseModalities: ['AUDIO'],
-              speechConfig: {
-                voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
-              },
-            },
-          }),
-          new Promise<never>((_, rej) =>
-            setTimeout(() => rej(new Error('429 RESOURCE_EXHAUSTED timeout')), 2400)
-          ),
-        ]);
         const inlineData = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
         if (!inlineData?.data) {
           throw new Error('Empty audio payload from gemini-2.5-flash-preview-tts');
@@ -982,25 +840,121 @@ export async function handleTtsRequest(body: any): Promise<{ status: number; jso
         lastError = err;
         const msg = err instanceof Error ? err.message : String(err);
         if (
-          msg.includes('429') ||
-          msg.includes('404') ||
-          msg.includes('RESOURCE_EXHAUSTED') ||
-          msg.includes('timeout')
+          msg.includes('GenerateRequestsPerDay') ||
+          msg.includes('requests per day') ||
+          msg.includes('404')
         ) {
           previewTtsCooldownUntil = Date.now() + 30 * 60 * 1000;
         }
       }
     }
 
-    if (clients && !wavBase64) {
+    // Secondary: gemini-2.5-flash audio modality (skips quickly on 404/quota)
+    if (!wavBase64 && Date.now() >= flash25CooldownUntil) {
       try {
-        wavBase64 = await synthesizeViaGeminiLive(
-          clients.audioAi,
-          trimmedText,
-          voice,
-          styleDirection,
-          getLanguageName(safeLang),
-          5600
+        const response = await Promise.race([
+          clients.ai.models.generateContent({
+            model: 'gemini-2.5-flash',
+            contents: [{ parts: [{ text: ttsPrompt }] }],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
+              },
+            },
+          }),
+          new Promise<never>((_, rej) =>
+            setTimeout(() => rej(new Error('503 UNAVAILABLE timeout')), 8000)
+          ),
+        ]);
+        const inlineData = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+        if (!inlineData?.data) {
+          throw new Error('Empty audio payload from gemini-2.5-flash');
+        }
+        wavBase64 = ensureWavBase64(inlineData.data, inlineData.mimeType || 'audio/L16;rate=24000');
+        modelUsed = 'gemini-2.5-flash';
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (
+          msg.includes('404') ||
+          msg.includes('GenerateRequestsPerDay') ||
+          msg.includes('requests per day')
+        ) {
+          flash25CooldownUntil = Date.now() + 30 * 60 * 1000;
+        }
+      }
+    }
+
+    // Tertiary expressive human voice: gemini-3.8-flash-lite-tts via Interactions API
+    if (!wavBase64 && Date.now() >= liteTtsCooldownUntil) {
+      try {
+        const interaction = await withFastRetry(
+          () =>
+            Promise.race([
+              clients.audioAi.interactions.create({
+                model: 'gemini-3.8-flash-lite-tts',
+                input: [
+                  {
+                    type: 'text',
+                    text: trimmedText,
+                    annotations: [
+                      {
+                        type: 'speech_metadata',
+                        style: `${styleDirection} ${actingDirective}`,
+                      },
+                    ],
+                  },
+                ],
+                response_format: { type: 'audio' },
+                generation_config: {
+                  speech_config: [{ language: getSpeechLocale(safeLang), voice }],
+                },
+                store: false,
+              }),
+              new Promise<never>((_, rej) =>
+                setTimeout(() => rej(new Error('503 UNAVAILABLE timeout')), 12000)
+              ),
+            ]),
+          2
+        );
+
+        if (!interaction.output_audio?.data) {
+          throw new Error('Empty audio payload from gemini-3.8-flash-lite-tts');
+        }
+        wavBase64 = ensureWavBase64(
+          interaction.output_audio.data,
+          interaction.output_audio.mime_type || 'audio/wav'
+        );
+        modelUsed = 'gemini-3.8-flash-lite-tts';
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (
+          msg.includes('GenerateRequestsPerDay') ||
+          msg.includes('requests per day') ||
+          msg.includes('404')
+        ) {
+          liteTtsCooldownUntil = Date.now() + 30 * 60 * 1000;
+        }
+      }
+    }
+
+    // Quaternary expressive human actor: gemini-4-live
+    if (!wavBase64) {
+      try {
+        wavBase64 = await withFastRetry(
+          () =>
+            synthesizeViaGeminiLive(
+              clients.audioAi,
+              trimmedText,
+              voice,
+              styleDirection,
+              getLanguageName(safeLang),
+              actingDirective,
+              10000
+            ),
+          2
         );
         modelUsed = 'gemini-4-live';
       } catch (liveErr) {
@@ -1008,23 +962,11 @@ export async function handleTtsRequest(body: any): Promise<{ status: number; jso
       }
     }
 
-    let responseMimeType = 'audio/wav';
-
-    // Native bn-IN / hi-IN / en-IN fallback audio stream if Gemini TTS is unavailable
     if (!wavBase64) {
-      try {
-        wavBase64 = await synthesizeViaNativeStreamProxy(trimmedText, safeLang);
-        modelUsed = `native-${safeLang}-tts`;
-        responseMimeType = 'audio/mpeg';
-      } catch (proxyErr) {
-        lastError = proxyErr;
-      }
+      throw lastError || new Error('Gemini voice studio returned empty audio.');
     }
 
-    if (!wavBase64) {
-      throw lastError || new Error('Speech synthesis returned empty audio.');
-    }
-
+    const responseMimeType = 'audio/wav';
     cacheTtsResult(cacheKey, { wavBase64, mimeType: responseMimeType, voice, modelUsed });
 
     return {
