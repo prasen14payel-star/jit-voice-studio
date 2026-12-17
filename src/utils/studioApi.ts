@@ -114,6 +114,13 @@ export async function generateDramaScript(
   language: OutputLanguage,
   mode: ReadingMode
 ): Promise<{ script: DramaScript; usedLocalFallback: boolean }> {
+  if (mode === 'host') {
+    return {
+      script: buildRuleBasedScript(text, language, 'host'),
+      usedLocalFallback: false,
+    };
+  }
+
   try {
     const script = await postJson<DramaScript>('/api/script', { text, language, mode });
     const sanitizedLines = sanitizeAiScriptLines(script.lines);

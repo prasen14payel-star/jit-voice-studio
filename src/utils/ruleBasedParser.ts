@@ -248,11 +248,23 @@ export function buildRuleBasedScript(
 
     for (const para of paragraphs) {
       if (mode === 'host') {
-        const sentences = para.match(/[^.!?।]+[.!?।]*/g) || [para];
-        for (let i = 0; i < sentences.length; i += 2) {
-          const chunk = stripWrittenSfxTags(sentences.slice(i, i + 2).join(' '));
-          if (!chunk) continue;
-          const { sfx, timing } = inferOneShotSfxFromText(chunk);
+        const rawSentences = (para.match(/[^.!?।]+[.!?।]*/g) || [para])
+          .map((s) => stripWrittenSfxTags(s))
+          .filter(Boolean);
+
+        const chunks: string[] = [];
+        let current = '';
+        for (const s of rawSentences) {
+          if (current && (current + ' ' + s).length > 260) {
+            chunks.push(current);
+            current = s;
+          } else {
+            current = current ? `${current} ${s}` : s;
+          }
+        }
+        if (current) chunks.push(current);
+
+        for (const chunk of chunks) {
           const emotion = inferEmotionFromText(chunk);
           const censored = censorProfanity(chunk);
           pushLineWithPendingSfx({
@@ -261,8 +273,8 @@ export function buildRuleBasedScript(
             role: 'narrator',
             emotion,
             text: chunk,
-            sfx,
-            sfxTiming: timing,
+            sfx: 'none',
+            sfxTiming: 'before',
             hasProfanity: censored.hasProfanity,
             censoredCount: censored.censoredCount,
           });

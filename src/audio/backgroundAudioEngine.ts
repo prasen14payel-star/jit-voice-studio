@@ -1,4 +1,10 @@
+// LOCKED: DO NOT MODIFY WITHOUT EXPLICIT USER REQUEST
 import type { AmbienceSelection, SfxType, StoryAmbienceType } from '../types/studio';
+import {
+  getCachedHostStudioPadBuffer,
+  HOST_AMBIENCE_PAUSE_GAIN,
+  HOST_AMBIENCE_SPEAKING_GAIN,
+} from './hostAudioBed';
 import { getCachedAmbienceBuffer } from './preRenderer';
 import { getSfxGainProfile } from './sfxEngine';
 
@@ -8,7 +14,7 @@ export const ONE_SHOT_SFX_GAIN = 0.45;
 
 /**
  * Persistent Dual-Layer Audio Manager:
- * - Layer A: Continuous Story Ambience Bed looping seamlessly across ALL lines with smooth voice ducking (0.14 speaking / 0.22 pauses).
+ * - Layer A: Continuous Story Ambience Bed looping seamlessly across ALL lines with smooth voice ducking (0.14 speaking / 0.22 pauses; 0.09/0.16 in Host Mode).
  * - Layer B: One-Shot Action Foley SFX played at exact dialogue cues (gain: 0.45 for [SFX: ...] cues, 0.42 for door).
  */
 export class BackgroundAudioEngine {
@@ -17,6 +23,7 @@ export class BackgroundAudioEngine {
   private ambienceSource: AudioBufferSourceNode | null = null;
   private ambienceGain: GainNode | null = null;
   private isSpeaking = false;
+  private isHostMode = false;
   private activeAmbience: AmbienceSelection = 'off';
   private storyDefaultAmbience: StoryAmbienceType = 'dramatic_bg';
   private activeOneShots = new Set<AudioBufferSourceNode>();
@@ -39,22 +46,36 @@ export class BackgroundAudioEngine {
   public async startAmbience(
     selection: AmbienceSelection,
     storyDefault: StoryAmbienceType,
-    currentlySpeaking = false
+    currentlySpeaking = false,
+    isHostMode = false
   ) {
     this.activeAmbience = selection;
     this.storyDefaultAmbience = storyDefault;
     this.isSpeaking = currentlySpeaking;
+    this.isHostMode = isHostMode;
 
-    const targetType = this.resolveAmbienceType(selection, storyDefault);
-    if (!targetType) {
+    if (selection === 'off') {
       this.stopAmbience();
       return;
     }
 
     const myEpoch = ++this.loopEpoch;
-    const buffer = await getCachedAmbienceBuffer(targetType);
+    let buffer: AudioBuffer;
+    if (isHostMode && selection === 'auto') {
+      buffer = await getCachedHostStudioPadBuffer();
+    } else {
+      const targetType = this.resolveAmbienceType(selection, storyDefault);
+      if (!targetType) {
+        this.stopAmbience();
+        return;
+      }
+      buffer = await getCachedAmbienceBuffer(targetType);
+    }
     if (myEpoch !== this.loopEpoch) return;
 
+    if (this.ctx.state !== 'running') {
+      await this.ctx.resume();
+    }
     this.fadeOutCurrentAmbience(0.22);
 
     const src = this.ctx.createBufferSource();
@@ -62,7 +83,9 @@ export class BackgroundAudioEngine {
     src.loop = true;
 
     const gainNode = this.ctx.createGain();
-    const targetGain = this.isSpeaking ? AMBIENCE_SPEAKING_GAIN : AMBIENCE_PAUSE_GAIN;
+    const speakGain = this.isHostMode ? HOST_AMBIENCE_SPEAKING_GAIN : AMBIENCE_SPEAKING_GAIN;
+    const pauseGain = this.isHostMode ? HOST_AMBIENCE_PAUSE_GAIN : AMBIENCE_PAUSE_GAIN;
+    const targetGain = this.isSpeaking ? speakGain : pauseGain;
     gainNode.gain.setValueAtTime(0.001, this.ctx.currentTime);
     gainNode.gain.linearRampToValueAtTime(targetGain, this.ctx.currentTime + 0.4);
 
@@ -77,7 +100,9 @@ export class BackgroundAudioEngine {
   public setSpeakingState(speaking: boolean) {
     this.isSpeaking = speaking;
     if (!this.ambienceGain) return;
-    const targetGain = speaking ? AMBIENCE_SPEAKING_GAIN : AMBIENCE_PAUSE_GAIN;
+    const speakGain = this.isHostMode ? HOST_AMBIENCE_SPEAKING_GAIN : AMBIENCE_SPEAKING_GAIN;
+    const pauseGain = this.isHostMode ? HOST_AMBIENCE_PAUSE_GAIN : AMBIENCE_PAUSE_GAIN;
+    const targetGain = speaking ? speakGain : pauseGain;
     try {
       this.ambienceGain.gain.cancelScheduledValues(this.ctx.currentTime);
       this.ambienceGain.gain.setValueAtTime(this.ambienceGain.gain.value, this.ctx.currentTime);
@@ -90,12 +115,14 @@ export class BackgroundAudioEngine {
   public async switchAmbienceLive(
     selection: AmbienceSelection,
     storyDefault: StoryAmbienceType,
-    isActivelyPlaying: boolean
+    isActivelyPlaying: boolean,
+    isHostMode = false
   ) {
     this.activeAmbience = selection;
     this.storyDefaultAmbience = storyDefault;
+    this.isHostMode = isHostMode;
     if (!isActivelyPlaying) return;
-    await this.startAmbience(selection, storyDefault, this.isSpeaking);
+    await this.startAmbience(selection, storyDefault, this.isSpeaking, isHostMode);
   }
 
   private fadeOutCurrentAmbience(fadeSec = 0.3) {

@@ -1,3 +1,4 @@
+// LOCKED: DO NOT MODIFY WITHOUT EXPLICIT USER REQUEST
 import { Mp3Encoder } from '@breezystack/lamejs';
 import type {
   AmbienceSelection,
@@ -12,6 +13,11 @@ import {
   AMBIENCE_SPEAKING_GAIN,
   ONE_SHOT_SFX_GAIN,
 } from './backgroundAudioEngine';
+import {
+  getCachedHostStudioPadBuffer,
+  HOST_AMBIENCE_PAUSE_GAIN,
+  HOST_AMBIENCE_SPEAKING_GAIN,
+} from './hostAudioBed';
 import { getCachedAmbienceBuffer } from './preRenderer';
 import { getSfxGainProfile, STUDIO_SAMPLE_RATE } from './sfxEngine';
 
@@ -39,18 +45,17 @@ export async function exportDramaToMp3(
 
   const turnGapSec = 0.38 / speed;
 
-  // Resolve Layer A ambience type (always active in Radio Drama mode unless manually Off)
-  let resolvedAmbience: StoryAmbienceType | null = null;
-  if (ambienceSelection === 'off') {
-    resolvedAmbience = null;
-  } else if (ambienceSelection === 'auto') {
-    resolvedAmbience = mode === 'host' ? null : storyDefaultAmbience || 'dramatic_bg';
-  } else {
-    resolvedAmbience = ambienceSelection;
+  // Resolve Layer A ambience buffer (Radio Drama uses story/manual ambience; Host Auto uses soft clean studio pad)
+  let ambienceBuffer: AudioBuffer | null = null;
+  if (sfxVolume > 0 && ambienceSelection !== 'off') {
+    if (mode === 'host' && ambienceSelection === 'auto') {
+      ambienceBuffer = await getCachedHostStudioPadBuffer();
+    } else {
+      const resolvedAmbience: StoryAmbienceType =
+        ambienceSelection === 'auto' ? storyDefaultAmbience || 'dramatic_bg' : ambienceSelection;
+      ambienceBuffer = await getCachedAmbienceBuffer(resolvedAmbience);
+    }
   }
-
-  const ambienceBuffer =
-    resolvedAmbience && sfxVolume > 0 ? await getCachedAmbienceBuffer(resolvedAmbience) : null;
 
   interface ScheduledVoice {
     buffer: AudioBuffer;
@@ -166,8 +171,8 @@ export async function exportDramaToMp3(
     ambSrc.loop = true;
 
     const ambGain = offlineCtx.createGain();
-    const pauseLevel = AMBIENCE_PAUSE_GAIN * sfxVolume;
-    const speakLevel = AMBIENCE_SPEAKING_GAIN * sfxVolume;
+    const pauseLevel = (mode === 'host' ? HOST_AMBIENCE_PAUSE_GAIN : AMBIENCE_PAUSE_GAIN) * sfxVolume;
+    const speakLevel = (mode === 'host' ? HOST_AMBIENCE_SPEAKING_GAIN : AMBIENCE_SPEAKING_GAIN) * sfxVolume;
 
     ambGain.gain.setValueAtTime(0.0001, 0);
     ambGain.gain.linearRampToValueAtTime(pauseLevel, 0.3);

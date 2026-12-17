@@ -9,6 +9,7 @@ import {
   handleScriptRequest,
   handleTtsRequest,
 } from './api/_lib/geminiStudio';
+import { handleHostTtsRequest } from './api/_lib/hostVoiceEngine';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,7 +41,10 @@ async function createServer() {
   });
 
   app.post('/api/tts', async (req, res) => {
-    const result = await handleTtsRequest(req.body);
+    const result =
+      req.body?.mode === 'host'
+        ? await handleHostTtsRequest(req.body)
+        : await handleTtsRequest(req.body);
     return res.status(result.status).json(result.json);
   });
 

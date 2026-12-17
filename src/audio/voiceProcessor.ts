@@ -1,3 +1,4 @@
+// LOCKED: DO NOT MODIFY WITHOUT EXPLICIT USER REQUEST
 import type { CharacterRole } from '../types/studio';
 import { STUDIO_SAMPLE_RATE } from './sfxEngine';
 

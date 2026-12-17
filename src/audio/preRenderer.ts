@@ -1,4 +1,5 @@
 import { censorProfanity } from './profanityFilter';
+import { getCachedHostStudioPadBuffer } from './hostAudioBed';
 import {
   renderBandLimitedSfxBuffer,
   renderCensorBeepBuffer,
@@ -56,12 +57,15 @@ export function buildLineCacheKey(line: ScriptLine, language: OutputLanguage, mo
 
 let nextTtsDispatchAt = 0;
 
-async function waitForTtsPacingSlot(minStaggerMs = 1200): Promise<void> {
+async function waitForTtsPacingSlot(minStaggerMs = 350, deadlineAt?: number): Promise<void> {
   const now = Date.now();
   const scheduledAt = Math.max(now, nextTtsDispatchAt);
   nextTtsDispatchAt = scheduledAt + minStaggerMs;
   const waitMs = scheduledAt - now;
   if (waitMs > 0) {
+    if (deadlineAt && now + waitMs >= deadlineAt) {
+      throw new Error('Per-line 12s timeout reached during pacing');
+    }
     await new Promise((r) => setTimeout(r, waitMs));
   }
 }
@@ -70,11 +74,17 @@ async function requestTtsOnce(
   text: string,
   line: ScriptLine,
   language: OutputLanguage,
-  mode: ReadingMode
+  mode: ReadingMode,
+  deadlineAt: number
 ): Promise<string> {
-  await waitForTtsPacingSlot(1200);
+  await waitForTtsPacingSlot(350, deadlineAt);
+  const remainingMs = deadlineAt - Date.now();
+  if (remainingMs <= 300) {
+    throw new Error('Per-line 12s timeout reached');
+  }
+
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 40000);
+  const timer = setTimeout(() => controller.abort(), remainingMs);
   try {
     const res = await fetch('/api/tts', {
       method: 'POST',
@@ -109,10 +119,17 @@ async function fetchTtsWavBase64(
   language: OutputLanguage,
   mode: ReadingMode
 ): Promise<string | null> {
-  const maxAttempts = 3;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+  const PER_LINE_TIMEOUT_MS = 24000;
+  const MAX_RETRIES = 2;
+  const RETRY_BACKOFF_MS = 1500;
+  const deadlineAt = Date.now() + PER_LINE_TIMEOUT_MS;
+
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (Date.now() >= deadlineAt - 250) {
+      return null;
+    }
     try {
-      return await requestTtsOnce(text, line, language, mode);
+      return await requestTtsOnce(text, line, language, mode, deadlineAt);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const status = (err as { status?: number })?.status;
@@ -120,26 +137,58 @@ async function fetchTtsWavBase64(
         status === 400 ||
         status === 403 ||
         msg.includes('API key is invalid') ||
-        msg.includes('requests per day');
+        msg.includes('requests per day') ||
+        msg.includes('12s timeout') ||
+        (err instanceof DOMException && err.name === 'AbortError');
 
-      if (isNonRetryable || attempt === maxAttempts) {
+      if (isNonRetryable || attempt === MAX_RETRIES) {
         return null;
       }
 
-      const isRateOrBusy =
-        status === 429 ||
-        status === 503 ||
-        msg.includes('429') ||
-        msg.includes('503') ||
-        msg.includes('RESOURCE_EXHAUSTED');
-
-      const backoffMs = isRateOrBusy
-        ? 1200 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 250)
-        : 600 * attempt;
-      await new Promise((r) => setTimeout(r, backoffMs));
+      if (Date.now() + RETRY_BACKOFF_MS + 500 >= deadlineAt) {
+        return null;
+      }
+      await new Promise((r) => setTimeout(r, RETRY_BACKOFF_MS));
     }
   }
   return null;
+}
+
+async function fetchHostTtsWavBase64(
+  text: string,
+  line: ScriptLine,
+  language: OutputLanguage
+): Promise<string> {
+  const PER_ATTEMPT_TIMEOUT_MS = 24000;
+  const MAX_RETRIES = 2;
+  const RETRY_BACKOFF_MS = 1500;
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    const attemptDeadline = Date.now() + PER_ATTEMPT_TIMEOUT_MS;
+    try {
+      return await requestTtsOnce(text, line, language, 'host', attemptDeadline);
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = (err as { status?: number })?.status;
+      const isFatalAuthOrInput =
+        status === 400 ||
+        status === 403 ||
+        msg.includes('API key is invalid') ||
+        msg.includes('requests per day');
+
+      if (isFatalAuthOrInput || attempt === MAX_RETRIES) {
+        throw err instanceof Error ? err : new Error(msg || 'Gemini Host voice generation failed.');
+      }
+
+      await new Promise((r) => setTimeout(r, RETRY_BACKOFF_MS));
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Gemini Host voice generation timed out.');
 }
 
 export async function preRenderSingleLine(
@@ -178,7 +227,10 @@ export async function preRenderSingleLine(
     } else {
       const trimmed = stripWrittenSfxTags(part.value);
       if (!trimmed) continue;
-      const wavBase64 = await fetchTtsWavBase64(trimmed, line, language, mode);
+      const wavBase64 =
+        mode === 'host'
+          ? await fetchHostTtsWavBase64(trimmed, line, language)
+          : await fetchTtsWavBase64(trimmed, line, language, mode);
       if (wavBase64) {
         try {
           const processedBuffer = await processSpeechWavToStudioBuffer(decodeCtx, wavBase64, line.role);
@@ -189,9 +241,18 @@ export async function preRenderSingleLine(
             spokenText: trimmed,
           });
           continue;
-        } catch {
-          // Fall through silently to browser-tts cadence buffer if decode fails
+        } catch (decodeErr) {
+          if (mode === 'host') {
+            throw decodeErr instanceof Error
+              ? decodeErr
+              : new Error('Failed to decode Gemini Host voice audio buffer.');
+          }
+          // Fall through silently to browser-tts cadence buffer if decode fails in Radio Drama
         }
+      }
+
+      if (mode === 'host') {
+        throw new Error('Gemini Host voice audio was not returned.');
       }
 
       usedBrowserFallback = true;
@@ -227,9 +288,14 @@ export async function preRenderFullProduction(
   failedCount: number;
   firstErrorReason: string | null;
 }> {
-  onProgress(15, 'Preparing voices & mixing studio sound...');
+  nextTtsDispatchAt = 0;
+  const totalLines = lines.length;
+  onProgress(15, `Mixing audio: Line 0/${totalLines}... 15%`);
 
-  await Promise.all([getSharedBeepBuffer(), getCachedAmbienceBuffer(storyAmbience)]);
+  await Promise.all([
+    getSharedBeepBuffer(),
+    mode === 'host' ? getCachedHostStudioPadBuffer() : getCachedAmbienceBuffer(storyAmbience),
+  ]);
 
   const renderedMap: Record<string, PreRenderedLine> = {};
   let completed = 0;
@@ -237,19 +303,19 @@ export async function preRenderFullProduction(
   const concurrency = 2;
 
   const worker = async () => {
-    while (cursor < lines.length) {
+    while (cursor < totalLines) {
       const idx = cursor++;
       const line = lines[idx];
       const rendered = await preRenderSingleLine(line, language, mode, decodeCtx);
       renderedMap[line.id] = rendered;
       completed++;
-      const pct = Math.min(99, Math.round(15 + (completed / Math.max(1, lines.length)) * 83));
-      onProgress(pct, `Preparing voices & mixing studio sound... ${pct}%`);
+      const pct = Math.min(99, Math.round(15 + (completed / Math.max(1, totalLines)) * 83));
+      onProgress(pct, `Mixing audio: Line ${completed}/${totalLines}... ${pct}%`);
     }
   };
 
-  await Promise.all(Array.from({ length: Math.min(concurrency, lines.length) }, () => worker()));
+  await Promise.all(Array.from({ length: Math.min(concurrency, totalLines) }, () => worker()));
 
-  onProgress(100, 'Preparing voices & mixing studio sound... 100%');
+  onProgress(100, `Mixing audio: Line ${totalLines}/${totalLines}... 100%`);
   return { renderedMap, failedCount: 0, firstErrorReason: null };
 }

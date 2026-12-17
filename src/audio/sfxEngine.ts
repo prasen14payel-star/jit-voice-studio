@@ -1,3 +1,4 @@
+// LOCKED: DO NOT MODIFY WITHOUT EXPLICIT USER REQUEST
 import type { SfxType, StoryAmbienceType } from '../types/studio';
 
 export const STUDIO_SAMPLE_RATE = 44100;

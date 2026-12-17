@@ -1,3 +1,4 @@
+// LOCKED: DO NOT MODIFY WITHOUT EXPLICIT USER REQUEST
 import type {
   AmbienceSelection,
   CharacterRole,
@@ -100,14 +101,15 @@ export class StudioAudioController {
     mode: ReadingMode
   ) {
     if (!this.bgEngine || this.status === 'idle') return;
-    const effectiveSelection: AmbienceSelection =
-      selection === 'auto' && mode === 'host' ? 'off' : selection;
-    await this.bgEngine.switchAmbienceLive(effectiveSelection, storyDefault, true);
+    await this.bgEngine.switchAmbienceLive(selection, storyDefault, true, mode === 'host');
   }
 
   public async previewSfx(sfx: SfxType) {
     if (sfx === 'none') return;
-    await this.unlockContext();
+    const ctx = await this.unlockContext();
+    if (ctx.state !== 'running') {
+      await ctx.resume();
+    }
     const buf = await getCachedSfxBuffer(sfx, 2.5);
     if (!buf || !this.bgEngine) return;
     this.bgEngine.playOneShotOverlay(buf, sfx);
@@ -115,6 +117,9 @@ export class StudioAudioController {
 
   public async previewBeep() {
     const ctx = await this.unlockContext();
+    if (ctx.state !== 'running') {
+      await ctx.resume();
+    }
     const buf = await getSharedBeepBuffer();
     const src = ctx.createBufferSource();
     src.buffer = buf;
@@ -387,18 +392,23 @@ export class StudioAudioController {
     await this.unlockContext();
     this.stop();
     const myRunId = ++this.runId;
-    await this.unlockContext();
+    const activeCtx = await this.unlockContext();
+    if (activeCtx.state !== 'running') {
+      await activeCtx.resume();
+    }
 
     this.status = 'playing';
     this.callbacks.onStatusChange('playing');
 
-    const effectiveAmbience: AmbienceSelection =
-      ambienceSelection === 'auto' && mode === 'host' ? 'off' : ambienceSelection;
-
-    await this.bgEngine?.startAmbience(effectiveAmbience, storyDefaultAmbience, false);
+    await this.bgEngine?.startAmbience(
+      ambienceSelection,
+      storyDefaultAmbience,
+      false,
+      mode === 'host'
+    );
     if (myRunId !== this.runId) return;
 
-    if (effectiveAmbience !== 'off') {
+    if (ambienceSelection !== 'off') {
       await this.waitWithPauseSupport(350, myRunId);
       if (myRunId !== this.runId) return;
     }
@@ -473,7 +483,7 @@ export class StudioAudioController {
       }
 
       if (myRunId === this.runId) {
-        if (effectiveAmbience !== 'off') {
+        if (ambienceSelection !== 'off') {
           await this.waitWithPauseSupport(450, myRunId);
         }
         this.bgEngine?.stopAll();

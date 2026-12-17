@@ -1,3 +1,4 @@
+// LOCKED: DO NOT MODIFY WITHOUT EXPLICIT USER REQUEST
 import type { SfxType } from '../types/studio';
 
 /**
